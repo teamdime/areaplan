@@ -1,6 +1,9 @@
 """Crea 'Istruzioni AreaPlan.pdf' (una pagina A4) da risorse/istruzioni.html.
 
-    python -m strumenti.istruzioni CARTELLA_DI_USCITA
+    python -m strumenti.istruzioni risorse
+
+Il PDF si rigenera su Linux e si salva in risorse/: GitHub Actions lo copia accanto
+all'eseguibile (in modalità offscreen su Windows i caratteri escono più grandi).
 """
 import os
 import sys

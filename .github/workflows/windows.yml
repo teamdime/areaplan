@@ -30,8 +30,9 @@ jobs:
       - name: Compila AreaPlan.exe
         run: pyinstaller --noconfirm AreaPlan.spec
 
-      - name: Istruzioni in PDF (una pagina)
-        run: python -m strumenti.istruzioni dist
+      - name: Istruzioni in PDF (una pagina, già pronte in risorse/)
+        shell: pwsh
+        run: Copy-Item 'risorse\Istruzioni AreaPlan.pdf' dist\
 
       - name: Prova automatica dell'eseguibile (senza finestre)
         shell: pwsh
