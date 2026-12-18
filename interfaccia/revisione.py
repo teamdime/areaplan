@@ -8,7 +8,7 @@ from PySide6.QtGui import QColor, QKeySequence, QShortcut, QBrush
 from PySide6.QtWidgets import (QWidget, QHBoxLayout, QVBoxLayout, QPushButton, QLabel, QListWidget,
                                QListWidgetItem, QSplitter, QFrame, QDoubleSpinBox, QInputDialog,
                                QMessageBox, QGroupBox, QGridLayout, QButtonGroup, QSizePolicy,
-                               QToolButton, QComboBox)
+                               QToolButton, QComboBox, QScrollArea)
 
 from motore import geometria as G, pdf as P
 from motore.progetto import Zona, PRONTA, DA_CONTROLLARE, CONFERMATA, ERRORE
@@ -71,7 +71,6 @@ class PaginaRevisione(QWidget):
         self.elenco.currentRowChanged.connect(self._riga_cambiata)
         sxl.addWidget(self.elenco, 1)
         self.l_riepilogo = QLabel()
-        self.l_riepilogo.setWordWrap(True)
         sxl.addWidget(self.l_riepilogo)
         b_esp = QPushButton('Esporta…')
         b_esp.setObjectName('primario')
@@ -124,7 +123,6 @@ class PaginaRevisione(QWidget):
 
         # ---- destra: strumenti, colori, totali
         dx = QWidget()
-        dx.setMinimumWidth(340)
         dl = QVBoxLayout(dx)
         dl.setContentsMargins(0, 0, 0, 0)
 
@@ -151,8 +149,15 @@ class PaginaRevisione(QWidget):
         self.pannello_zone_layout = QVBoxLayout(self.pannello_zone)
         self.pannello_zone_layout.setContentsMargins(0, 0, 0, 0)
         dl.addWidget(self.pannello_zone, 1)
-        split.addWidget(dx)
-        split.setSizes([240, 880, 350])
+        # su uno schermo basso il pannello di destra scorre invece di schiacciarsi
+        scorri = QScrollArea()
+        scorri.setWidget(dx)
+        scorri.setWidgetResizable(True)
+        scorri.setFrameShape(QFrame.NoFrame)
+        scorri.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scorri.setMinimumWidth(360)
+        split.addWidget(scorri)
+        split.setSizes([240, 880, 360])
         split.setStretchFactor(1, 1)
 
         self.vista.clic_scena.connect(self._clic)
@@ -175,7 +180,7 @@ class PaginaRevisione(QWidget):
         self.l_colori_aiuto.setWordWrap(True)
         cl.addWidget(self.l_colori_aiuto)
         self.lista_colori = QListWidget()
-        self.lista_colori.setMinimumHeight(220)
+        self.lista_colori.setMinimumHeight(170)
         self.lista_colori.itemClicked.connect(self._colore_cliccato)
         cl.addWidget(self.lista_colori, 1)
         self.l_totale = QLabel()
@@ -413,8 +418,9 @@ class PaginaRevisione(QWidget):
         self.l_stato.setStyleSheet(f'color: white; background: {col};')
         self.b_conferma.blockSignals(True)
         self.b_conferma.setChecked(pl.stato == CONFERMATA)
-        self.b_conferma.setText('✓  Confermata (clic per riaprire)' if pl.stato == CONFERMATA
-                                else '✓  Conferma planimetria')
+        self.b_conferma.setText('↺  Riapri' if pl.stato == CONFERMATA else '✓  Conferma planimetria')
+        self.b_conferma.setToolTip('La planimetria è confermata: clic per riaprirla e modificarla'
+                                   if pl.stato == CONFERMATA else 'Segna la planimetria come controllata')
         self.b_conferma.setEnabled(pl.stato != ERRORE)
         self.b_conferma.blockSignals(False)
         r = self.elenco.currentRow()

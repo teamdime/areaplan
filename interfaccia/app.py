@@ -332,7 +332,7 @@ def main(argv=None):
                              f'Dettagli tecnici nel file:\n{registro.percorso()}')
     sys.excepthook = eccezione
     w = Finestra()
-    w.show()
+    w.showMaximized()
     chiudi_avvio()
     QTimer.singleShot(0, w.riprendi)
     return app.exec()
