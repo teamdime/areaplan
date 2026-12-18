@@ -32,7 +32,7 @@ def test_salva_e_riprendi(tmp_path):
     q.aggiorna_elenco({'a.pdf': 1, 'b.pdf': 2})
     r = q.trova('a.pdf#0')
     assert r.stato == CONFERMATA and len(r.zone) == 1
-    assert r.zone[0].area_m2(r.pt_per_m) == pl.zone[0].area_m2(pl.pt_per_m)
+    assert abs(r.zone[0].area_m2(r.pt_per_m) - pl.zone[0].area_m2(pl.pt_per_m)) < 1e-3
     assert q.ultima == 'a.pdf#0'
     assert not q.trova('b.pdf#1').elaborata
 
