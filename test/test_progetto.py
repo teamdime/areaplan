@@ -7,7 +7,7 @@ sys.path.insert(0, str(RAD / 'test'))
 
 from motore import elabora as E  # noqa: E402
 from motore.progetto import Progetto, Zona, Impostazioni, CONFERMATA, DA_CONTROLLARE, nuovo_id  # noqa: E402
-import sintetico as S  # noqa: E402
+from strumenti import sintetico as S  # noqa: E402
 
 
 def prepara(tmp_path):

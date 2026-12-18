@@ -9,7 +9,7 @@ sys.path.insert(0, str(RAD))
 sys.path.insert(0, str(RAD / 'test'))
 
 from motore import elabora as E, geometria as G, pdf as P  # noqa: E402
-import sintetico as S  # noqa: E402
+from strumenti import sintetico as S  # noqa: E402
 
 CAMPIONI = RAD / 'campioni'
 

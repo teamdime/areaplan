@@ -1,0 +1,85 @@
+name: Eseguibile Windows
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      QT_QPA_PLATFORM: offscreen
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Installa le dipendenze
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller pytest
+
+      - name: Test (motore, progetto, esportazione, interfaccia offscreen)
+        run: python -m pytest -q
+
+      - name: Compila AreaPlan.exe
+        run: pyinstaller --noconfirm AreaPlan.spec
+
+      - name: Istruzioni in PDF (una pagina)
+        run: python -m strumenti.istruzioni dist
+
+      - name: Prova automatica dell'eseguibile (senza finestre)
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'autotest_offscreen'
+          $p = Start-Process -FilePath dist\AreaPlan.exe -ArgumentList '--autotest', "`"$dir`"" -Wait -PassThru
+          Get-Content (Join-Path $dir 'autotest_esito.txt') -Encoding utf8
+          if ($p.ExitCode -ne 0) { throw "Prova automatica fallita (codice $($p.ExitCode))" }
+
+      - name: Prova automatica con le finestre vere di Windows
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: windows
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'autotest_windows'
+          $p = Start-Process -FilePath dist\AreaPlan.exe -ArgumentList '--autotest', "`"$dir`"" -Wait -PassThru
+          Get-Content (Join-Path $dir 'autotest_esito.txt') -Encoding utf8
+          if ($p.ExitCode -ne 0) { throw "Prova automatica fallita (codice $($p.ExitCode))" }
+          New-Item -ItemType Directory -Force prova | Out-Null
+          Copy-Item (Join-Path $dir 'autotest_schermata.png') prova\schermata_windows.png
+          Copy-Item (Join-Path $dir 'autotest_esito.txt') prova\esito_windows.txt
+
+      - name: Avvio normale (la finestra resta aperta senza errori)
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: windows
+          AREAPLAN_DATI: ${{ runner.temp }}\dati_avvio
+        run: |
+          $p = Start-Process -FilePath dist\AreaPlan.exe -PassThru
+          Start-Sleep -Seconds 25
+          if ($p.HasExited) { throw "Il programma si è chiuso da solo (codice $($p.ExitCode))" }
+          Stop-Process -Id $p.Id -Force
+          if (Test-Path "$env:AREAPLAN_DATI\registro_errori.txt") { Get-Content "$env:AREAPLAN_DATI\registro_errori.txt"; throw "Errori registrati" }
+          "Avvio riuscito"
+
+      - name: Carica l'eseguibile e le istruzioni
+        uses: actions/upload-artifact@v4
+        with:
+          name: AreaPlan-Windows
+          path: |
+            dist/AreaPlan.exe
+            dist/Istruzioni AreaPlan.pdf
+          retention-days: 90
+
+      - name: Carica gli esiti della prova
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: prova-windows
+          path: prova/
+          if-no-files-found: ignore

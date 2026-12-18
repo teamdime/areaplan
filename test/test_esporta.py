@@ -12,7 +12,7 @@ RAD = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(RAD))
 sys.path.insert(0, str(RAD / 'test'))
 
-import sintetico as S  # noqa: E402
+from strumenti import sintetico as S  # noqa: E402
 from motore import elabora as E, esporta as X, geometria as G  # noqa: E402
 from motore.progetto import Progetto, Impostazioni, Zona  # noqa: E402
 

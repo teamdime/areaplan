@@ -303,7 +303,23 @@ def crea_app(argv=None):
     app.setApplicationName(TITOLO)
     app.setStyle('Fusion')
     app.setStyleSheet(FOGLIO)
+    base = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent.parent))
+    icona = base / 'risorse' / 'areaplan.png'
+    if icona.exists():
+        app.setWindowIcon(QIcon(str(icona)))
     return app
+
+
+def chiudi_avvio():
+    """Chiude la finestrella "Avvio in corso" dell'eseguibile (se c'è)."""
+    import os
+    if '_PYI_SPLASH_IPC' not in os.environ:
+        return
+    try:
+        import pyi_splash
+        pyi_splash.close()
+    except Exception:
+        pass
 
 
 def main(argv=None):
@@ -317,5 +333,6 @@ def main(argv=None):
     sys.excepthook = eccezione
     w = Finestra()
     w.show()
+    chiudi_avvio()
     QTimer.singleShot(0, w.riprendi)
     return app.exec()

@@ -1,0 +1,12 @@
+VSVersionInfo(
+  ffi=FixedFileInfo(filevers=(1, 0, 0, 0), prodvers=(1, 0, 0, 0)),
+  kids=[
+    StringFileInfo([StringTable('041004B0', [
+      StringStruct('FileDescription', 'AreaPlan - misura delle superfici delle planimetrie'),
+      StringStruct('ProductName', 'AreaPlan'),
+      StringStruct('FileVersion', '1.0.0'),
+      StringStruct('ProductVersion', '1.0.0'),
+      StringStruct('OriginalFilename', 'AreaPlan.exe')])]),
+    VarFileInfo([VarStruct('Translation', [0x0410, 1200])])
+  ]
+)

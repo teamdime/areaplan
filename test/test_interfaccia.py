@@ -13,7 +13,7 @@ sys.path.insert(0, str(RAD / 'test'))
 QtWidgets = pytest.importorskip('PySide6.QtWidgets')
 from PySide6.QtCore import QPointF, Qt  # noqa: E402
 
-import sintetico as S  # noqa: E402
+from strumenti import sintetico as S  # noqa: E402
 from motore import geometria as G  # noqa: E402
 from motore.progetto import Impostazioni, CONFERMATA  # noqa: E402
 

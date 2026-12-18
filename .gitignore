@@ -8,3 +8,5 @@ dist/
 *.spec.bak
 .pytest_cache/
 screenshot/
+build/
+dist/
