@@ -273,7 +273,13 @@ class Finestra(QMainWindow):
         QMessageBox.information(self, TITOLO, 'Esportazione: in arrivo.')
 
     def gestisci_colori(self):
-        pass
+        from .colori import FinestraColori
+        usati = {}
+        for pl in (self.progetto.planimetrie if self.progetto else []):
+            for z in pl.zone:
+                usati[z.colore] = usati.get(z.colore, 0) + 1
+        if FinestraColori(self.imp, usati, self).exec():
+            self.revisione.aggiorna_colori()
 
     def closeEvent(self, e):
         self._ferma_miniature()

@@ -133,6 +133,7 @@ class Vista(QGraphicsView):
 
     # ------------------------------------------------------------ disegno
     def disegna_proposte(self, proposte, coperte, evidenzia_tipo=True):
+        self.evidenzia(None)
         for it in self.item_proposte:
             self.scena.removeItem(it)
         self.item_proposte = []
@@ -151,26 +152,27 @@ class Vista(QGraphicsView):
                 brush = QBrush(QColor(220, 60, 60, 25))
             else:
                 pen = QPen(QColor(40, 120, 40, 190), 0, Qt.DashLine)
-                brush = QBrush(QColor(60, 170, 60, 22))
+                brush = QBrush(QColor(60, 170, 60, 40))
             pen.setCosmetic(True)
-            pen.setWidthF(1.3)
+            pen.setWidthF(1.6)
             it.setPen(pen)
             it.setBrush(brush)
+            it.setData(1, brush)
             it.setZValue(Z_PROPOSTE)
             it.setData(0, ('proposta', i))
             self.scena.addItem(it)
             self.item_proposte.append(it)
 
     def evidenzia(self, item):
+        """Evidenzia la stanza proposta sotto il mouse."""
         if self.evidenziata is item:
             return
         if self.evidenziata is not None and self.evidenziata.scene() is self.scena:
             self.evidenziata.setBrush(self.evidenziata.data(1))
         self.evidenziata = None
-        if item is not None:
-            item.setData(1, item.brush())
+        if item is not None and item.scene() is self.scena:
             c = QColor(item.pen().color())
-            c.setAlpha(80)
+            c.setAlpha(90)
             item.setBrush(QBrush(c))
             self.evidenziata = item
 
@@ -208,6 +210,7 @@ class Vista(QGraphicsView):
                 t.setBrush(QBrush(QColor('#202020')))
                 t.setFlag(QGraphicsItem.ItemIgnoresTransformations, True)
                 br = t.boundingRect()
+                gb = G.a_geometria(z.punti).bounds
                 sfondo = QGraphicsRectItem(br.adjusted(-3, -1, 3, 1))
                 sfondo.setBrush(QBrush(QColor(255, 255, 255, 215)))
                 sfondo.setPen(QPen(QColor(c).darker(130), 1))
@@ -217,8 +220,19 @@ class Vista(QGraphicsView):
                     q.setTransform(q.transform().translate(-br.width() / 2, -br.height() / 2))
                     q.setZValue(Z_ETICHETTE)
                     q.setAcceptedMouseButtons(Qt.NoButton)
+                    q.setData(2, (gb[2] - gb[0], gb[3] - gb[1], br.width(), sel))
                     self.scena.addItem(q)
                     self.item_etichette.append(q)
+        self.aggiorna_etichette()
+
+    def aggiorna_etichette(self):
+        """Nasconde le etichette delle zone troppo piccole sullo schermo (riappaiono con lo zoom)."""
+        s = self.scala_vista()
+        for q in self.item_etichette:
+            d = q.data(2)
+            if d:
+                lw, lh, tw, sel = d
+                q.setVisible(sel or (lw * s >= tw * 0.8 and lh * s >= 12))
 
     def disegna_scala(self, scala):
         for it in self.item_scala:
@@ -338,6 +352,11 @@ class Vista(QGraphicsView):
         s = self.scala_vista() * f
         if 0.05 < s < 60:
             self.scale(f, f)
+            self.aggiorna_etichette()
+
+    def fitInView(self, *a, **k):
+        super().fitInView(*a, **k)
+        self.aggiorna_etichette()
 
     def mousePressEvent(self, e):
         if e.button() == Qt.MiddleButton or (e.button() == Qt.LeftButton and e.modifiers() & Qt.AltModifier):
@@ -369,6 +388,16 @@ class Vista(QGraphicsView):
             self.verticalScrollBar().setValue(self.verticalScrollBar().value() - int(d.y()))
             return
         super().mouseMoveEvent(e)
+        sotto = None
+        if e.buttons() == Qt.NoButton:
+            for it in self.items(e.position().toPoint()):
+                d = it.data(0)
+                if d and d[0] == 'zona':
+                    break
+                if d and d[0] == 'proposta':
+                    sotto = it
+                    break
+        self.evidenzia(sotto)
         self.movimento.emit(self.mapToScene(e.position().toPoint()))
 
     def mouseReleaseEvent(self, e):

@@ -123,7 +123,7 @@ class PaginaRevisione(QWidget):
 
         # ---- destra: strumenti, colori, totali
         dx = QWidget()
-        dx.setMinimumWidth(290)
+        dx.setMinimumWidth(340)
         dl = QVBoxLayout(dx)
         dl.setContentsMargins(0, 0, 0, 0)
 
@@ -151,7 +151,7 @@ class PaginaRevisione(QWidget):
         self.pannello_zone_layout.setContentsMargins(0, 0, 0, 0)
         dl.addWidget(self.pannello_zone, 1)
         split.addWidget(dx)
-        split.setSizes([250, 900, 300])
+        split.setSizes([240, 880, 350])
         split.setStretchFactor(1, 1)
 
         self.vista.clic_scena.connect(self._clic)
@@ -167,14 +167,105 @@ class PaginaRevisione(QWidget):
         self.imposta_modo(MODO_ASSEGNA)
 
     def _costruisci_zone(self):
-        """Pannello colori/strumenti: completato nella fase 3."""
-        self.l_totali = QLabel()
-        self.pannello_zone_layout.addWidget(self.l_totali)
-        self.pannello_zone_layout.addStretch(1)
+        lay = self.pannello_zone_layout
+        g_col = QGroupBox('Colori e superfici di questa planimetria')
+        cl = QVBoxLayout(g_col)
+        self.l_colori_aiuto = QLabel('Scegli un colore, poi clicca le stanze.')
+        self.l_colori_aiuto.setWordWrap(True)
+        cl.addWidget(self.l_colori_aiuto)
+        self.lista_colori = QListWidget()
+        self.lista_colori.setMinimumHeight(220)
+        self.lista_colori.itemClicked.connect(self._colore_cliccato)
+        cl.addWidget(self.lista_colori, 1)
+        self.l_totale = QLabel()
+        self.l_totale.setObjectName('totale')
+        cl.addWidget(self.l_totale)
+        b_col = QPushButton('Modifica elenco colori…')
+        b_col.clicked.connect(self.gestisci_colori)
+        cl.addWidget(b_col)
+        lay.addWidget(g_col, 1)
+
+        g_str = QGroupBox('Zone')
+        gl = QGridLayout(g_str)
+        self.b_assegna = QPushButton('Clic sulle stanze')
+        self.b_traccia = QPushButton('Traccia a mano')
+        self.b_dividi = QPushButton('Dividi zona')
+        for b, m in ((self.b_assegna, MODO_ASSEGNA), (self.b_traccia, MODO_TRACCIA), (self.b_dividi, MODO_DIVIDI)):
+            b.setCheckable(True)
+            b.clicked.connect(lambda c, m=m: self.imposta_modo(m))
+        self.b_unisci = QPushButton('Unisci zone')
+        self.b_unisci.setToolTip('Unisce le zone selezionate (o, se nessuna è selezionata, tutte le zone vicine '
+                                 'del colore scelto) comprendendo i muri interni')
+        self.b_unisci.clicked.connect(self.unisci)
+        self.b_cancella = QPushButton('Cancella zona')
+        self.b_cancella.setToolTip('Tasto Canc')
+        self.b_cancella.clicked.connect(self.cancella)
+        self.b_annulla = QPushButton('↶ Annulla')
+        self.b_annulla.setToolTip('Ctrl+Z')
+        self.b_annulla.clicked.connect(self.annulla)
+        self.b_ripeti = QPushButton('↷ Ripeti')
+        self.b_ripeti.setToolTip('Ctrl+Y')
+        self.b_ripeti.clicked.connect(self.ripeti)
+        gl.addWidget(self.b_assegna, 0, 0)
+        gl.addWidget(self.b_traccia, 0, 1)
+        gl.addWidget(self.b_dividi, 1, 0)
+        gl.addWidget(self.b_unisci, 1, 1)
+        gl.addWidget(self.b_cancella, 2, 0, 1, 2)
+        gl.addWidget(self.b_annulla, 3, 0)
+        gl.addWidget(self.b_ripeti, 3, 1)
+        self.l_selezione = QLabel()
+        self.l_selezione.setWordWrap(True)
+        gl.addWidget(self.l_selezione, 4, 0, 1, 2)
+        lay.addWidget(g_str)
+        self.aggiorna_colori()
+
+    # =============================================================== colori
+    def aggiorna_colori(self):
+        """Ricostruisce l'elenco dei colori (dopo una modifica dell'elenco)."""
+        if self.imp.colore(self.colore) is None and self.imp.colori:
+            self.colore = self.imp.colori[0].id
+        self.lista_colori.blockSignals(True)
+        self.lista_colori.clear()
+        for c in self.imp.colori:
+            it = QListWidgetItem(icona_colore(c.hex, 22), c.nome)
+            it.setData(Qt.UserRole, c.id)
+            self.lista_colori.addItem(it)
+        self.lista_colori.blockSignals(False)
+        self._segna_colore_attivo()
+        self._aggiorna_totali()
+        if self.pl is not None:
+            self.ridisegna()
+
+    def _segna_colore_attivo(self):
+        self.lista_colori.blockSignals(True)
+        for i in range(self.lista_colori.count()):
+            it = self.lista_colori.item(i)
+            if it.data(Qt.UserRole) == self.colore:
+                self.lista_colori.setCurrentItem(it)
+        self.lista_colori.blockSignals(False)
+
+    def _colore_cliccato(self, it):
+        cid = it.data(Qt.UserRole)
+        self.colore = cid
+        if self.selezione and self.pl:
+            self.pl.memorizza()
+            n = 0
+            for z in self.pl.zone:
+                if z.id in self.selezione:
+                    z.colore = cid
+                    n += 1
+            self._dopo_modifica()
+            c = self.imp.colore(cid)
+            self.l_selezione.setText(f'Colore "{c.nome}" dato a {n} zona/e. Se era un errore: Annulla.')
+        else:
+            self._aggiorna_totali()
+        self._segna_colore_attivo()
 
     def _scorciatoie(self):
         for seq, f in ((Qt.Key_Left, lambda: self.vai(-1)), (Qt.Key_Right, lambda: self.vai(+1)),
-                       (Qt.Key_PageUp, lambda: self.vai(-1)), (Qt.Key_PageDown, lambda: self.vai(+1))):
+                       (Qt.Key_PageUp, lambda: self.vai(-1)), (Qt.Key_PageDown, lambda: self.vai(+1)),
+                       (QKeySequence.Undo, self.annulla), (QKeySequence.Redo, self.ripeti),
+                       ('Ctrl+Y', self.ripeti)):
             s = QShortcut(QKeySequence(seq), self)
             s.setContext(Qt.WidgetWithChildrenShortcut)
             s.activated.connect(f)
@@ -345,7 +436,46 @@ class PaginaRevisione(QWidget):
             self.s_metri.blockSignals(False)
 
     def _aggiorna_totali(self):
-        pass   # fase 3
+        if not hasattr(self, 'lista_colori'):
+            return
+        tot = self.pl.totali() if self.pl else {}
+        ppm = self.pl.pt_per_m if self.pl else 0
+        n = {}
+        for z in (self.pl.zone if self.pl else []):
+            n[z.colore] = n.get(z.colore, 0) + 1
+        for i in range(self.lista_colori.count()):
+            it = self.lista_colori.item(i)
+            c = self.imp.colore(it.data(Qt.UserRole))
+            if c is None:
+                continue
+            if n.get(c.id):
+                txt = f'{c.nome}\n   {formato_m2(tot.get(c.id, 0)) if ppm else "scala mancante"}  ({n[c.id]} zone)'
+            else:
+                txt = c.nome
+            it.setText(txt)
+            f = it.font()
+            f.setBold(c.id == self.colore)
+            it.setFont(f)
+        # colori non più in elenco ma usati da zone
+        orfani = [k for k in tot if self.imp.colore(k) is None]
+        somma = sum(tot.values())
+        testo = f'Totale: {formato_m2(somma)}' if ppm else 'Totale: imposta la scala'
+        if orfani:
+            testo += '<br><span style="color:#c62828">Alcune zone hanno un colore tolto dall\'elenco</span>'
+        self.l_totale.setText(testo)
+        sel = [z for z in (self.pl.zone if self.pl else []) if z.id in self.selezione]
+        if not sel:
+            self.l_selezione.setText('Nessuna zona selezionata.')
+        else:
+            a = sum(z.area_m2(ppm) for z in sel) if ppm else 0
+            self.l_selezione.setText(f'{len(sel)} zona/e selezionata/e: {formato_m2(a)}. '
+                                     'Clic su un colore per cambiarlo.')
+        self.b_cancella.setEnabled(bool(sel))
+        self.b_annulla.setEnabled(bool(self.pl and self.pl.storia))
+        self.b_ripeti.setEnabled(bool(self.pl and self.pl.futuro))
+        self.b_unisci.setToolTip('Unisce le zone selezionate comprendendo i muri interni' if len(sel) >= 2 else
+                                 'Nessuna selezione: unisce tutte le zone vicine del colore scelto, '
+                                 'comprendendo i muri interni')
 
     # =============================================================== stato
     def _conferma(self, checked):
@@ -385,6 +515,10 @@ class PaginaRevisione(QWidget):
     # =============================================================== modi
     def imposta_modo(self, modo):
         self.annulla_traccia()
+        if modo == MODO_TRACCIA and self.selezione:
+            self.selezione = []
+            if self.pl:
+                self.ridisegna()
         self.modo = modo
         self.b_scala.blockSignals(True)
         self.b_scala.setChecked(modo == MODO_SCALA)
@@ -394,7 +528,14 @@ class PaginaRevisione(QWidget):
         self._modo_cambiato()
 
     def _modo_cambiato(self):
-        pass   # fase 3
+        if not hasattr(self, 'b_assegna'):
+            return
+        for b, m in ((self.b_assegna, MODO_ASSEGNA), (self.b_traccia, MODO_TRACCIA), (self.b_dividi, MODO_DIVIDI)):
+            b.blockSignals(True)
+            b.setChecked(self.modo == m)
+            b.blockSignals(False)
+        if self.modo == MODO_DIVIDI and self.zona_selezionata() is None:
+            self.l_aiuto.setText('Dividi: prima clicca la zona da dividere, poi traccia la linea di taglio.')
 
     def annulla_traccia(self):
         self.traccia = []
@@ -465,27 +606,260 @@ class PaginaRevisione(QWidget):
             return
         self._clic_zone(x, y, mod)
 
+    def zona_in(self, x, y):
+        cand = [z for z in self.pl.zone if G.contiene(z.punti, x, y)]
+        return min(cand, key=lambda z: G.area_anello(z.punti)) if cand else None
+
+    def proposta_in(self, x, y):
+        cop = self.coperte()
+        cand = [p for i, p in enumerate(self.pl.proposte) if i not in cop and G.contiene(p.punti, x, y)]
+        return min(cand, key=lambda p: G.area_anello(p.punti)) if cand else None
+
+    def _vicino(self, a, b, px=9):
+        return math.dist(a, b) <= self.vista.raggio_scena(px)
+
     def _clic_zone(self, x, y, mod):
-        pass   # fase 3
+        pl = self.pl
+        if self.modo == MODO_TRACCIA:
+            if len(self.traccia) >= 3 and self._vicino((x, y), self.traccia[0]):
+                self._fine_traccia()
+                return
+            if self.traccia and self._vicino((x, y), self.traccia[-1], 2):
+                return
+            self.traccia.append((x, y))
+            self.vista.disegna_traccia(self.traccia, colore=self.colore_hex(self.colore))
+            return
+        if self.modo == MODO_DIVIDI:
+            if self.zona_selezionata() is None:
+                z = self.zona_in(x, y)
+                if z is not None:
+                    self.selezione = [z.id]
+                    self.ridisegna()
+                    self.l_aiuto.setText(AIUTI[MODO_DIVIDI])
+                return
+            if self.traccia and self._vicino((x, y), self.traccia[-1], 2):
+                return
+            self.traccia.append((x, y))
+            self.vista.disegna_traccia(self.traccia, colore=QColor('#d00000'))
+            return
+        # assegna / seleziona
+        ctrl = bool(mod & (Qt.ControlModifier | Qt.ShiftModifier))
+        zs = self.zona_selezionata()
+        if zs is not None and not ctrl and G.distanza(zs.punti, x, y) <= self.vista.raggio_scena(10):
+            return      # vicino al bordo della zona selezionata: lascia spazio al doppio clic
+        z = self.zona_in(x, y)
+        if z is not None:
+            if ctrl:
+                if z.id in self.selezione:
+                    self.selezione.remove(z.id)
+                else:
+                    self.selezione.append(z.id)
+            else:
+                self.selezione = [z.id]
+            self.ridisegna()
+            return
+        p = self.proposta_in(x, y)
+        if p is not None:
+            if not self.colore:
+                return
+            pl.memorizza()
+            pl.zone.append(Zona(self.colore, list(p.punti), origine=p.tipo))
+            self.selezione = []
+            self._dopo_modifica(tutto=True)
+            return
+        if self.selezione:
+            self.selezione = []
+            self.ridisegna()
 
     def _doppio_clic(self, p):
-        pass   # fase 3
+        x, y = p.x(), p.y()
+        if self.modo == MODO_TRACCIA:
+            self._fine_traccia()
+        elif self.modo == MODO_DIVIDI:
+            self._fine_divisione()
+        elif self.modo == MODO_ASSEGNA:
+            z = self.zona_selezionata()
+            if z is None:
+                return
+            # doppio clic vicino a un lato: nuovo vertice
+            best, bi = None, None
+            n = len(z.punti)
+            for i in range(n):
+                a, b = z.punti[i], z.punti[(i + 1) % n]
+                d = G.LineString([a, b]).distance(G.Point(x, y))
+                if best is None or d < best:
+                    best, bi = d, i
+            if best is not None and best <= self.vista.raggio_scena(10):
+                seg = G.LineString([z.punti[bi], z.punti[(bi + 1) % n]])
+                q = seg.interpolate(seg.project(G.Point(x, y)))
+                self.pl.memorizza()
+                z.punti.insert(bi + 1, (q.x, q.y))
+                self._dopo_modifica()
 
     def _clic_destro(self, p):
-        pass   # fase 3
+        x, y = p.x(), p.y()
+        if self.modo == MODO_TRACCIA:
+            if len(self.traccia) >= 3:
+                self._fine_traccia()
+            return
+        if self.modo == MODO_DIVIDI:
+            self._fine_divisione()
+            return
+        z = self.zona_selezionata()
+        if z is None:
+            return
+        i = min(range(len(z.punti)), key=lambda k: math.dist(z.punti[k], (x, y)))
+        if self._vicino(z.punti[i], (x, y), 10):
+            if len(z.punti) <= 3:
+                QMessageBox.information(self, 'Zona', 'Una zona deve avere almeno 3 punti. '
+                                        'Per toglierla usa "Cancella zona".')
+                return
+            self.pl.memorizza()
+            del z.punti[i]
+            self._dopo_modifica()
+
+    # =============================================================== operazioni
+    def _fine_traccia(self):
+        pts = list(self.traccia)
+        # il doppio clic aggiunge anche un punto: togli i doppioni finali
+        while len(pts) >= 2 and self._vicino(pts[-1], pts[-2], 3):
+            pts.pop()
+        self.annulla_traccia()
+        if len(pts) < 3 or G.area_anello(pts) < 1:
+            return
+        anelli = G.a_anelli(G.a_geometria(pts))
+        if not anelli:
+            return
+        self.pl.memorizza()
+        for a in anelli:
+            self.pl.zone.append(Zona(self.colore, a, origine='mano'))
+        self._dopo_modifica(tutto=True)
+
+    def _fine_divisione(self):
+        pts = list(self.traccia)
+        while len(pts) >= 2 and self._vicino(pts[-1], pts[-2], 3):
+            pts.pop()
+        self.annulla_traccia()
+        z = self.zona_selezionata()
+        if z is None or len(pts) < 2:
+            return
+        parti = G.dividi(z.punti, pts)
+        if len(parti) < 2:
+            QMessageBox.information(self, 'Dividi', 'La linea deve attraversare la zona da parte a parte.')
+            return
+        self.pl.memorizza()
+        i = self.pl.zone.index(z)
+        nuove = [Zona(z.colore, a, origine='divisione') for a in parti]
+        self.pl.zone[i:i + 1] = nuove
+        self.selezione = []
+        self.imposta_modo(MODO_ASSEGNA)
+        self._dopo_modifica(tutto=True)
+
+    def unisci(self):
+        pl = self.pl
+        if pl is None:
+            return
+        if not pl.pt_per_m:
+            QMessageBox.information(self, 'Unisci', 'Prima imposta la scala: serve per sapere quanto sono spessi i muri.')
+            return
+        sel = [z for z in pl.zone if z.id in self.selezione]
+        if len(sel) >= 2:
+            colori = {z.colore for z in sel}
+            colore = sel[0].colore if len(colori) == 1 else self.colore
+            if len(colori) > 1:
+                c = self.imp.colore(colore)
+                r = QMessageBox.question(self, 'Unisci', 'Le zone selezionate hanno colori diversi.\n'
+                                         f'La zona unita sarà "{c.nome if c else colore}". Continuare?')
+                if r != QMessageBox.Yes:
+                    return
+            ris, _ = G.unisci_tutto([z.punti for z in sel], pl.pt_per_m)
+            if len(ris) > 1:
+                QMessageBox.information(self, 'Unisci', 'Alcune zone selezionate non sono vicine fra loro: '
+                                        f'ne risultano {len(ris)} zone separate.')
+            gruppi = [(sel, ris, colore)]
+        else:
+            stesse = [z for z in pl.zone if z.colore == self.colore]
+            if len(stesse) < 2:
+                QMessageBox.information(self, 'Unisci', 'Seleziona due o più zone (Ctrl+clic), oppure scegli '
+                                        'un colore che abbia almeno due zone vicine.')
+                return
+            ris = G.unisci([z.punti for z in stesse], pl.pt_per_m, 0.55)
+            if len(ris) == len(stesse):
+                QMessageBox.information(self, 'Unisci', 'Non ci sono zone vicine di questo colore da unire.')
+                return
+            gruppi = [(stesse, ris, self.colore)]
+        pl.memorizza()
+        for vecchie, nuove, colore in gruppi:
+            ids = {z.id for z in vecchie}
+            altre = [z.punti for z in pl.zone if z.id not in ids]
+            pos = min(pl.zone.index(z) for z in vecchie)
+            pl.zone = [z for z in pl.zone if z.id not in ids]
+            aggiunte = []
+            for a in nuove:
+                for b in (G.sottrai(a, altre) if altre else [a]):     # mai sovrapporsi ad altre zone
+                    aggiunte.append(Zona(colore, b, origine='unione'))
+            pl.zone[pos:pos] = aggiunte
+            self.selezione = [z.id for z in aggiunte]
+        self._dopo_modifica(tutto=True)
+
+    def cancella(self):
+        if not self.pl or not self.selezione:
+            return
+        self.pl.memorizza()
+        self.pl.zone = [z for z in self.pl.zone if z.id not in self.selezione]
+        self.selezione = []
+        self._dopo_modifica(tutto=True)
+
+    def annulla(self):
+        if self.pl and self.pl.annulla():
+            self.selezione = [i for i in self.selezione if any(z.id == i for z in self.pl.zone)]
+            self._ricalcola_stato()
+            self._dopo_modifica(tutto=True)
+
+    def ripeti(self):
+        if self.pl and self.pl.ripeti():
+            self.selezione = [i for i in self.selezione if any(z.id == i for z in self.pl.zone)]
+            self._dopo_modifica(tutto=True)
 
     def _movimento(self, p):
-        if self.traccia and self.modo == MODO_SCALA:
-            self.vista.disegna_traccia(self.traccia, colore=QColor('#e0002a'), cursore=(p.x(), p.y()))
+        if not self.traccia:
+            return
+        c = {MODO_SCALA: QColor('#e0002a'), MODO_DIVIDI: QColor('#d00000')}.get(self.modo, self.colore_hex(self.colore))
+        self.vista.disegna_traccia(self.traccia, colore=c, cursore=(p.x(), p.y()))
 
     def _vertice_spostato(self, i, pos):
-        pass   # fase 3
+        z = self.zona_selezionata()
+        if z is None or i >= len(z.punti):
+            return
+        if not getattr(self, '_vertice_in_corso', False):
+            self.pl.memorizza()
+            self._vertice_in_corso = True
+        z.punti[i] = (pos.x(), pos.y())
+        self.vista.aggiorna_forma_zona(z)
+        if self.pl.pt_per_m:
+            self.l_selezione.setText(f'Zona selezionata: {formato_m2(z.area_m2(self.pl.pt_per_m))}')
 
     def _vertice_rilasciato(self):
-        pass   # fase 3
+        if getattr(self, '_vertice_in_corso', False):
+            self._vertice_in_corso = False
+            QTimer.singleShot(0, lambda: self._dopo_modifica(tutto=True))
 
     def _tasto(self, k):
         if k == Qt.Key_Escape:
-            self.annulla_traccia()
-            if self.modo != MODO_ASSEGNA:
+            if self.traccia:
+                self.annulla_traccia()
+            elif self.modo != MODO_ASSEGNA:
                 self.imposta_modo(MODO_ASSEGNA)
+            elif self.selezione:
+                self.selezione = []
+                self.ridisegna()
+        elif k in (Qt.Key_Return, Qt.Key_Enter):
+            if self.modo == MODO_TRACCIA:
+                self._fine_traccia()
+            elif self.modo == MODO_DIVIDI:
+                self._fine_divisione()
+        elif k == Qt.Key_Backspace and self.traccia:
+            self.traccia.pop()
+            self.vista.disegna_traccia(self.traccia, colore=self.colore_hex(self.colore))
+        elif k == Qt.Key_Delete:
+            self.cancella()

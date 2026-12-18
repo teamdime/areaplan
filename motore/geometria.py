@@ -109,6 +109,10 @@ def punto_etichetta(anello):
         c = polylabel(p, tolerance=max(0.5, math.sqrt(p.area) / 50))
     except Exception:
         c = p.representative_point()
+    # il baricentro è più naturale, se è ben dentro la zona
+    b = p.centroid
+    if p.contains(b) and p.exterior.distance(b) >= 0.6 * p.exterior.distance(c):
+        return (b.x, b.y)
     return (c.x, c.y)
 
 
