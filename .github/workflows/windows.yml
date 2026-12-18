@@ -121,7 +121,7 @@ jobs:
           "Avvio riuscito"
 
       - name: Carica l'eseguibile e le istruzioni
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v6
         with:
           name: AreaPlan-Windows
           path: |
@@ -131,7 +131,7 @@ jobs:
 
       - name: Carica gli esiti della prova
         if: always()
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v6
         with:
           name: prova-windows
           path: prova/
