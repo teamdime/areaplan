@@ -1,7 +1,6 @@
 """Lavori in sottofondo: miniature ed elaborazione in blocco."""
 from __future__ import annotations
 
-import traceback
 from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal
@@ -12,7 +11,6 @@ from . import registro
 
 class Miniature(QThread):
     pronta = Signal(str, int, object)        # file, pagina, PIL.Image
-    pagine = Signal(str, int)                # file, numero pagine (o -1 se illeggibile)
 
     def __init__(self, cartella, files, dpi=28, parent=None):
         super().__init__(parent)
@@ -29,9 +27,7 @@ class Miniature(QThread):
             try:
                 n = P.numero_pagine(self.cartella / f)
             except Exception:
-                self.pagine.emit(f, -1)
                 continue
-            self.pagine.emit(f, n)
             for i in range(n):
                 if self._stop:
                     return

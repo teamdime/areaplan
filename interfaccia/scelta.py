@@ -8,7 +8,6 @@ from PySide6.QtGui import QPixmap, QColor, QPainter, QFont
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QListWidget,
                                QListWidgetItem, QListView, QAbstractItemView, QFrame)
 
-from motore import progetto as PR
 from motore.formati import plurale
 from . import stile as S
 from .elementi import DelegatoScheda, R_NOME, R_STATO, R_DETTAGLIO, R_MINIATURA, R_ETICHETTA
@@ -214,6 +213,14 @@ class PaginaScelta(QWidget):
         it.setData(R_ETICHETTA, f'pag. {pl.pagina + 1} di {pl.pagine_totali}' if pl.pagine_totali > 1 else '')
         it.setToolTip(pl.descrizione_stato())
         self.lista.blockSignals(False)
+
+    def cartella_mancante(self, percorso):
+        """La cartella usata l'ultima volta non c'è (chiavetta tolta, cartella spostata)."""
+        self.l_percorso.setText(f'La cartella usata l\'ultima volta non si trova: {percorso}')
+        self.vuoto.setText('La cartella usata l\'ultima volta non si trova.\n'
+                           'Se era su una chiavetta, inseriscila e premi «Apri cartella…».\n'
+                           'Il lavoro fatto non è perso: si ritrova anche se la cartella è stata spostata.')
+        self._mostra_vuoto(True)
 
     def imposta_miniatura(self, chiave, pixmap):
         it = self.items.get(chiave)

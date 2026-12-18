@@ -8,14 +8,16 @@ jobs:
   windows:
     runs-on: windows-latest
     timeout-minutes: 45
+    permissions:
+      contents: write          # per pubblicare l'eseguibile fra le versioni (solo da main)
     env:
       QT_QPA_PLATFORM: offscreen
       PYTHONUTF8: "1"
       VERSIONE_PYINSTALLER: "6.22.3"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: pip
@@ -52,6 +54,13 @@ jobs:
 
       - name: Test (motore, progetto, esportazione, interfaccia offscreen)
         run: python -m pytest -q
+
+      - name: Data e codice della compilazione (si leggono nelle Istruzioni del programma)
+        shell: pwsh
+        run: |
+          $testo = "$(Get-Date -Format 'dd/MM/yyyy') (codice $($env:GITHUB_SHA.Substring(0, 7)))"
+          [IO.File]::WriteAllText((Join-Path $PWD 'risorse\compilazione.txt'), $testo)
+          "Compilazione: $testo"
 
       - name: Compila AreaPlan.exe
         run: pyinstaller --noconfirm AreaPlan.spec
@@ -112,7 +121,7 @@ jobs:
           "Avvio riuscito"
 
       - name: Carica l'eseguibile e le istruzioni
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: AreaPlan-Windows
           path: |
@@ -122,8 +131,33 @@ jobs:
 
       - name: Carica gli esiti della prova
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: prova-windows
           path: prova/
           if-no-files-found: ignore
+
+      # Gli Artifacts scadono dopo 90 giorni: da main l'eseguibile si pubblica anche fra le
+      # versioni (Releases) del repository, dove resta. Stessa versione = file sostituito.
+      - name: Pubblica l'eseguibile fra le versioni (solo da main)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $v = python -c "from interfaccia.info import VERSIONE; print(VERSIONE)"
+          $tag = "v$v"
+          Compress-Archive -Path dist\AreaPlan.exe, 'dist\Istruzioni AreaPlan.pdf' -DestinationPath AreaPlan-Windows.zip -Force
+          $codice = $env:GITHUB_SHA.Substring(0, 7)
+          $note = "AreaPlan $v per Windows. Scarica AreaPlan-Windows.zip, estrailo e fai doppio clic su AreaPlan.exe (istruzioni nel PDF accanto). Compilato dal codice $codice."
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag AreaPlan-Windows.zip --clobber
+            if ($LASTEXITCODE -ne 0) { throw "Caricamento dell'eseguibile non riuscito" }
+            gh release edit $tag --notes $note --latest
+          } else {
+            gh release create $tag AreaPlan-Windows.zip --target $env:GITHUB_SHA --title "AreaPlan $v" --notes $note --latest
+          }
+          if ($LASTEXITCODE -ne 0) { throw "Pubblicazione non riuscita" }
+          "Pubblicata: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/releases/tag/$tag"
+          exit 0

@@ -141,3 +141,39 @@ def test_piano_e_protezione_originali(tmp_path):
     opz = X.Opzioni(cartella=str(p.cartella), unico=True, nome_unico='casa', excel=False, csv=False)
     creati, errori = X.esegui(pls, opz, imp, p.cartella)
     assert not creati and errori
+
+
+def test_nomi_del_file_unico_e_cartella_mancante(tmp_path):
+    p, imp = progetto(tmp_path)
+    pls = [pl for pl in p.planimetrie if pl.elaborata]
+    opz = X.Opzioni(cartella=str(tmp_path / 'u'), unico=True, nome_unico='Rossi 12.3')
+    assert sorted(Path(f).name for _, f, _ in X.piano(pls, opz)) == [
+        'Rossi 12.3.csv', 'Rossi 12.3.pdf', 'Rossi 12.3.xlsx']
+    # senza una cartella vera non si crea niente (mai nella cartella di lavoro del programma)
+    for c in ('', '   ', 'relativa'):
+        opz = X.Opzioni(cartella=c)
+        assert X.piano(pls, opz) == []
+        creati, errori = X.esegui(pls, opz, imp, p.cartella)
+        assert not creati and errori
+
+
+def test_mai_sopra_un_pdf_non_creato_da_areaplan(tmp_path):
+    p, imp = progetto(tmp_path)
+    pls = [pl for pl in p.planimetrie if pl.elaborata and pl.file == 'casa.pdf']
+    uscita = tmp_path / 'uscita'
+    S.scrivi_pdf(uscita / 'casa_MISURATA.pdf')          # misurato a mano, con un altro programma
+    prima = (uscita / 'casa_MISURATA.pdf').read_bytes()
+    opz = X.Opzioni(cartella=str(uscita))
+    assert X.pdf_protetti(X.piano(pls, opz)) == [uscita / 'casa_MISURATA.pdf']
+    creati, errori = X.esegui(pls, opz, imp, p.cartella)
+    assert (uscita / 'casa_MISURATA.pdf').read_bytes() == prima
+    assert [Path(f).name for f, _ in errori] == ['casa_MISURATA.pdf'] and len(creati) == 2
+    # quelli creati da AreaPlan si riconoscono e si sostituiscono
+    (uscita / 'casa_MISURATA.pdf').unlink()
+    creati, errori = X.esegui(pls, opz, imp, p.cartella)
+    assert not errori and X.creato_da_areaplan(uscita / 'casa_MISURATA.pdf')
+    creati, errori = X.esegui(pls, opz, imp, p.cartella)
+    assert not errori and len(creati) == 3
+    assert not X.creato_da_areaplan(p.cartella / 'casa.pdf')
+    # nessun file temporaneo lasciato in giro
+    assert not [f for f in uscita.iterdir() if f.name.startswith('.areaplan-')]

@@ -187,3 +187,41 @@ def test_pagina_ruotata(tmp_path, pdf_prova, rot):
     sogg = [p for p in r.proposte if G.contiene(p.punti, cx, cy)]
     assert len(sogg) == 1
     assert abs(G.area_m2(sogg[0].punti, s) / S.area_attesa('soggiorno') - 1) < 0.03
+
+
+@pytest.mark.parametrize('rot', [0, 90, 180, 270])
+@pytest.mark.parametrize('ritaglio', [False, True])
+def test_punti_della_scala_sulle_tacche(tmp_path, pdf_prova, rot, ritaglio):
+    """Anche con la pagina ritagliata (CropBox) o ruotata i due punti della scala cadono sulle
+    tacche, nella posizione in cui le mostra un lettore PDF (pdfium)."""
+    import ctypes
+    import pikepdf
+    import pypdfium2 as pdfium
+    import pypdfium2.raw as R
+    f = tmp_path / f'r{rot}_{ritaglio}.pdf'
+    with pikepdf.open(pdf_prova) as p:
+        pg = p.pages[0].obj
+        if ritaglio:
+            pg.CropBox = [25, 40, S.W_PT - 15, S.H_PT - 30]
+        if rot:
+            pg.Rotate = rot
+        p.save(f)
+    sc, motivo = P.leggi_scala(f, 0)
+    assert sc is not None, motivo
+    # le tacche del PDF sintetico, nello spazio del PDF (origine in basso a sinistra)
+    tacche = [(560.0, S.H_PT - 200.0), (560.0, S.H_PT - 200.0 - 10 * S.PT_PER_M)]
+    doc = pdfium.PdfDocument(str(f))
+    page = doc[0]
+    w, h = page.get_size()
+    attesi = []
+    for x, y in tacche:
+        dx, dy = ctypes.c_int(), ctypes.c_int()
+        R.FPDF_PageToDevice(page.raw, 0, 0, round(w * 100), round(h * 100), 0, x, y,
+                            ctypes.byref(dx), ctypes.byref(dy))
+        attesi.append((dx.value / 100, dy.value / 100))
+    page.close()
+    doc.close()
+    trovati = [(sc.x1, sc.y1), (sc.x2, sc.y2)]
+    for a in attesi:
+        assert min(math.dist(a, t) for t in trovati) < 0.05, (attesi, trovati)
+    assert P.scala_comune(sc.rapporto) == 200

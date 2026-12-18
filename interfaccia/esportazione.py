@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import tempfile
+from html import escape
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, QUrl
@@ -111,8 +112,18 @@ class FinestraEsporta(QDialog):
 
         g4 = QGroupBox('4 · CARTELLA DOVE SALVARE')
         g4l = QHBoxLayout(g4)
-        cart = pref.get('cartella') or str(progetto.cartella / 'Misure AreaPlan')
-        self.e_cart = QLineEdit(cart)
+        # ogni cartella di PDF ricorda la sua cartella delle misure (proposta: «Misure AreaPlan» lì dentro).
+        # Le versioni precedenti ne ricordavano una sola per tutti: si riprende solo se è dentro questa.
+        cart = progetto.cartella_esportazione()
+        vecchia = pref.get('cartella')
+        if not progetto.cartella_export and vecchia:
+            try:
+                Path(vecchia).resolve().relative_to(progetto.cartella)
+                cart = Path(vecchia)
+            except (ValueError, OSError):
+                pass
+        self.e_cart = QLineEdit(str(cart))
+        self.e_cart.setPlaceholderText('Scegli la cartella con «Sfoglia…»')
         self.e_cart.textChanged.connect(self.aggiorna_dopo)
         b = QPushButton('Sfoglia…')
         b.clicked.connect(self._sfoglia)
@@ -158,7 +169,7 @@ class FinestraEsporta(QDialog):
         gal.addWidget(self.tab)
         self.img = QLabel('…')
         self.img.setAlignment(Qt.AlignCenter)
-        self.img.setStyleSheet(f'background: #FAFBFC;')
+        self.img.setStyleSheet('background: #FAFBFC;')
         scroll = QScrollArea()
         scroll.setStyleSheet('QScrollArea { border: 1px solid #E3E6EB; border-radius: 10px; background: #FAFBFC; }')
         scroll.setWidget(self.img)
@@ -213,10 +224,21 @@ class FinestraEsporta(QDialog):
                 out.append(self.p.trova(it.data(Qt.UserRole)))
         return out
 
+    def cartella(self):
+        """Cartella scritta dall'utente; se è relativa vale dentro la cartella dei PDF."""
+        t = self.e_cart.text().strip().strip('"').strip()
+        if not t:
+            return ''
+        p = Path(t).expanduser()
+        if not p.is_absolute():
+            p = self.p.cartella / p
+        return str(p)
+
     def opzioni(self):
-        nome = ''.join(c for c in self.e_nome.text().strip() if c not in '\\/:*?"<>|') or 'AreaPlan_superfici'
+        nome = ''.join(c for c in self.e_nome.text().strip() if c not in '\\/:*?"<>|').strip(' .') \
+            or 'AreaPlan_superfici'
         return X.Opzioni(excel=self.c_excel.isChecked(), csv=self.c_csv.isChecked(), pdf=self.c_pdf.isChecked(),
-                         unico=self.r_unico.isChecked(), cartella=self.e_cart.text().strip(), nome_unico=nome,
+                         unico=self.r_unico.isChecked(), cartella=self.cartella(), nome_unico=nome,
                          riepilogo_pdf=self.c_riep.isChecked())
 
     def aggiorna_dopo(self, *_):
@@ -233,22 +255,39 @@ class FinestraEsporta(QDialog):
                           + ', '.join(pl.nome for pl in nc[:4]) + ('…' if len(nc) > 4 else ''))
         if senza_scala:
             avvisi.append(f'<b>{plurale(len(senza_scala), "planimetria", "planimetrie")} senza scala:</b> le superfici risulteranno 0.')
+        doppie = [pl for pl in pls if pl.area_sovrapposta_m2() >= 0.01]
+        if doppie:
+            avvisi.append(f'<b>Zone sovrapposte</b> in {plurale(len(doppie), "planimetria", "planimetrie")} '
+                          '(una parte della superficie verrebbe contata due volte): '
+                          + ', '.join(escape(pl.nome) for pl in doppie[:4]) + ('…' if len(doppie) > 4 else ''))
+        if pls and not opz.cartella:
+            avvisi.append('<b>Scegli la cartella dove salvare i file</b> con «Sfoglia…».')
         self.avviso.setText('<br>'.join(avvisi))
         self.avviso.setVisible(bool(avvisi))
         piano = X.piano(pls, opz) if pls else []
+        protetti = set(X.pdf_protetti(piano))
+        da_creare = [x for x in piano if Path(x[1]) not in protetti]
         if not pls:
             self.l_file.setText('Nessuna planimetria scelta.')
+        elif not opz.cartella:
+            self.l_file.setText('Manca la cartella dove salvare.')
         elif not piano:
             self.l_file.setText('Nessun formato scelto.')
         else:
-            esistenti = [f for _, f, _ in piano if Path(f).exists()]
-            self.l_file.setText(f'{"Verrà creato 1 file" if len(piano) == 1 else f"Verranno creati {len(piano)} file"} in <b>{opz.cartella}</b>:<br>'
-                                + '<br>'.join(('• ' + Path(f).name + (' <i>(sostituisce quello esistente)</i>'
-                                                                       if Path(f) in esistenti else ''))
-                                              for _, f, _ in piano[:12])
+            def voce(f):
+                f = Path(f)
+                if f in protetti:
+                    return (f'• <s>{escape(f.name)}</s> <span style="color:{S.ROSSO}"><i>(c\'è già un PDF con questo '
+                            'nome che non è stato creato da AreaPlan: non verrà toccato)</i></span>')
+                return '• ' + escape(f.name) + (' <i>(sostituisce quello esistente)</i>' if f.exists() else '')
+            n = len(da_creare)
+            testa = ('Nessun file da creare' if not n else 'Verrà creato 1 file' if n == 1
+                     else f'Verranno creati {n} file')
+            self.l_file.setText(f'{testa} in <b>{escape(opz.cartella)}</b>:<br>'
+                                + '<br>'.join(voce(f) for _, f, _ in piano[:12])
                                 + ('<br>…' if len(piano) > 12 else ''))
-        self.b_ok.setEnabled(bool(piano))
-        self.b_ok.setText(f'  Esporta {plurale(len(piano), "file", "file")}' if piano else '  Esporta')
+        self.b_ok.setEnabled(bool(da_creare))
+        self.b_ok.setText(f'  Esporta {plurale(len(da_creare), "file", "file")}' if da_creare else '  Esporta')
         # totali per colore
         rr = X.righe(pls, self.imp)
         col = X.ordine_colori(self.imp, rr)
@@ -298,26 +337,47 @@ class FinestraEsporta(QDialog):
                                      'Vuoi esportarle lo stesso?')
             if r != QMessageBox.Yes:
                 return
-        esistenti = [f for _, f, _ in X.piano(pls, opz) if Path(f).exists()]
-        if esistenti and conferma:
-            r = QMessageBox.question(self, 'File già presenti',
-                                     f'{len(esistenti)} file esistono già e verranno sostituiti.\nContinuare?')
+        if not opz.cartella:
+            if conferma:
+                QMessageBox.information(self, 'Esportazione', 'Scegli prima la cartella dove salvare i file.')
+            return [], [('', 'non è stata scelta la cartella dove salvare')]
+        piano = X.piano(pls, opz)
+        protetti = set(X.pdf_protetti(piano))
+        if protetti and conferma:
+            nomi = '\n'.join(f'•  {f.name}' for f in sorted(protetti)[:6]) + ('\n•  …' if len(protetti) > 6 else '')
+            r = QMessageBox.question(
+                self, 'PDF già presenti',
+                f'Nella cartella ci sono già questi PDF, che non sono stati creati da AreaPlan '
+                f'(per esempio PDF originali o misurati a mano):\n{nomi}\n\n'
+                'Non verranno toccati. Per crearli scegli un\'altra cartella o un altro nome.\n\n'
+                'Vuoi creare gli altri file?')
             if r != QMessageBox.Yes:
                 return
+        esistenti = [f for _, f, _ in piano if Path(f).exists() and Path(f) not in protetti]
+        if esistenti and conferma:
+            r = QMessageBox.question(self, 'File già presenti',
+                                     f'{plurale(len(esistenti), "file creato", "file creati")} prima da AreaPlan '
+                                     f'{"esiste" if len(esistenti) == 1 else "esistono"} già e '
+                                     f'{"verrà sostituito" if len(esistenti) == 1 else "verranno sostituiti"}.\n'
+                                     'Continuare?')
+            if r != QMessageBox.Yes:
+                return
+        # scelte ricordate per tutti; la cartella invece si ricorda con il lavoro di questa cartella di PDF
         self.imp.export = {'excel': opz.excel, 'csv': opz.csv, 'pdf': opz.pdf, 'unico': opz.unico,
-                           'cartella': opz.cartella, 'nome_unico': opz.nome_unico,
-                           'riepilogo_pdf': opz.riepilogo_pdf}
+                           'nome_unico': opz.nome_unico, 'riepilogo_pdf': opz.riepilogo_pdf}
         try:
             self.imp.salva()
         except OSError:
             pass
+        self.p.imposta_cartella_esportazione(opz.cartella)
         creati, errori = X.esegui(pls, opz, self.imp, self.p.cartella)
         self.creati = creati
         if not conferma:
             return creati, errori
-        testo = f'Creati {len(creati)} file in:\n{opz.cartella}'
+        testo = f'{"Creato 1 file" if len(creati) == 1 else f"Creati {len(creati)} file"} in:\n{opz.cartella}'
         if errori:
-            testo += '\n\nNon è stato possibile creare:\n' + '\n'.join(f'• {Path(f).name}: {m}' for f, m in errori)
+            testo += '\n\nNon è stato possibile creare:\n' + '\n'.join(
+                f'• {Path(f).name}: {m}' if f else f'• {m}' for f, m in errori)
         box = QMessageBox(QMessageBox.Warning if errori else QMessageBox.Information, 'Esportazione', testo,
                           parent=self)
         b_apri = box.addButton('Apri la cartella', QMessageBox.ActionRole)

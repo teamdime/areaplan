@@ -2,17 +2,18 @@
 from __future__ import annotations
 
 import math
+from html import escape
 
 from PySide6.QtCore import Qt, Signal, QPointF, QTimer, QRectF, QEvent
-from PySide6.QtGui import QColor, QKeySequence, QShortcut, QBrush
+from PySide6.QtGui import QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QWidget, QHBoxLayout, QVBoxLayout, QPushButton, QLabel, QListWidget,
                                QListWidgetItem, QSplitter, QFrame, QDoubleSpinBox, QInputDialog,
                                QMessageBox, QScrollArea, QProgressBar, QGraphicsDropShadowEffect,
                                QGraphicsView)
 
 from motore import geometria as G, pdf as P
-from motore.progetto import Zona, PRONTA, DA_CONTROLLARE, CONFERMATA, ERRORE
-from .canvas import Vista, pil_a_pixmap
+from motore.progetto import Zona, nuovo_id, PRONTA, CONFERMATA, ERRORE
+from .canvas import Vista
 from . import stile as S
 from .stile import COLORI_STATO
 from .elementi import (DelegatoPlanimetria, DelegatoColore, separatore, R_NOME, R_STATO, R_DETTAGLIO,
@@ -25,7 +26,7 @@ MODO_ASSEGNA, MODO_TRACCIA, MODO_DIVIDI, MODO_SCALA = 'assegna', 'traccia', 'div
 AIUTI = {
     MODO_ASSEGNA: 'Clic su una stanza tratteggiata per colorarla · clic su una zona per selezionarla '
                   '(Ctrl+clic: più zone) e trascinarne i punti blu · doppio clic su un lato: nuovo punto · '
-                  'tasto destro su un punto: toglilo · rotellina: zoom · tasto centrale: sposta il foglio',
+                  'tasto destro su un punto: toglilo · rotellina: zoom · trascina il foglio per spostarlo',
     MODO_TRACCIA: 'Traccia a mano: clic sui vertici; per chiudere doppio clic, Invio o clic sul primo punto. '
                   'Backspace toglie l\'ultimo punto, Esc annulla.',
     MODO_DIVIDI: 'Dividi: traccia una linea che attraversa la zona selezionata '
@@ -33,6 +34,10 @@ AIUTI = {
     MODO_SCALA: 'Imposta la scala: clic sul primo e poi sul secondo estremo di una misura nota '
                 '(di solito le tacche della quota "10 metri").',
 }
+AIUTO_CONFERMATA = ('Planimetria confermata: puoi guardarla e cliccare le zone per leggerne la superficie. '
+                    'Per modificarla premi «Riapri».')
+MSG_CONFERMATA = 'Planimetria confermata: per modificarla premi «Riapri».'
+SOGLIA_M2 = 0.01        # sovrapposizioni più piccole di così non contano
 
 
 class PaginaRevisione(QWidget):
@@ -382,6 +387,21 @@ class PaginaRevisione(QWidget):
         tot.addWidget(self.l_totale, 1)
         cl.addLayout(tot)
         lay.addWidget(g_col, 1)
+
+        g_tutte = QFrame()
+        g_tutte.setObjectName('scheda')
+        tl = QVBoxLayout(g_tutte)
+        tl.setContentsMargins(14, 14, 14, 14)
+        tl.setSpacing(6)
+        t = QLabel('TUTTE LE PLANIMETRIE')
+        t.setObjectName('sezione')
+        t.setToolTip('Somma delle zone di tutte le planimetrie di questa cartella, anche non confermate')
+        tl.addWidget(t)
+        self.l_tutte = QLabel()
+        self.l_tutte.setTextFormat(Qt.RichText)
+        self.l_tutte.setWordWrap(True)
+        tl.addWidget(self.l_tutte)
+        lay.addWidget(g_tutte)
         self.aggiorna_colori()
 
     # =============================================================== colori
@@ -416,7 +436,10 @@ class PaginaRevisione(QWidget):
     def _colore_cliccato(self, it):
         cid = it.data(Qt.UserRole)
         self.colore = cid
-        if self.selezione and self.pl:
+        if self.selezione and self.pl and not self._modificabile():
+            self._aggiorna_totali()
+            self.l_selezione.setText(MSG_CONFERMATA)
+        elif self.selezione and self.pl:
             self.pl.memorizza()
             n = 0
             for z in self.pl.zone:
@@ -520,10 +543,13 @@ class PaginaRevisione(QWidget):
 
     def pixmap(self, pl):
         k = pl.chiave
-        if k not in self._cache_pix:
+        if self._cache_pix.get(k) is None:
             if len(self._cache_pix) > 4:
                 self._cache_pix.pop(next(iter(self._cache_pix)))
-            self._cache_pix[k] = self.carica_immagine(pl)
+            pm = self.carica_immagine(pl)
+            if pm is None:
+                return None
+            self._cache_pix[k] = pm
         return self._cache_pix[k]
 
     def mostra(self, pl):
@@ -538,7 +564,11 @@ class PaginaRevisione(QWidget):
                              + f'planimetria {pos + 1} di {len(righe)}')
         pm = self.pixmap(pl)
         if pm is None:
-            self.vista.vuota('Impossibile mostrare questa pagina')
+            if not self.progetto.percorso_pdf(pl).is_file():
+                self.vista.vuota('Il file PDF non si trova più nella cartella.\n'
+                                 'Rimettilo al suo posto per vedere il disegno: le zone e le superfici sono salvate.')
+            else:
+                self.vista.vuota('Impossibile mostrare questa pagina')
         else:
             self.vista.imposta_immagine(pm, pl.larghezza or pm.width() * 72 / P.DPI,
                                         pl.altezza or pm.height() * 72 / P.DPI)
@@ -583,12 +613,13 @@ class PaginaRevisione(QWidget):
         pl = self.pl
         if pl is None:
             return
+        mod = self._modificabile(avvisa=False)
         if tutto:
             self.vista.disegna_proposte(pl.proposte, self.coperte())
-            self.vista.disegna_scala(pl.scala)
+            self.vista.disegna_scala(pl.scala, modificabile=mod)
         self.vista.disegna_zone(pl.zone, self.colore_hex, pl.pt_per_m, set(self.selezione))
         sel = self.zona_selezionata()
-        self.vista.disegna_vertici(sel if len(self.selezione) == 1 else None)
+        self.vista.disegna_vertici(sel if len(self.selezione) == 1 and mod else None)
         self._aggiorna_stato()
         self._aggiorna_scala_testo()
         self._aggiorna_totali()
@@ -614,6 +645,10 @@ class PaginaRevisione(QWidget):
                                    if pl.stato == CONFERMATA else 'Segna la planimetria come controllata')
         self.b_conferma.setEnabled(pl.stato != ERRORE)
         self.b_conferma.blockSignals(False)
+        mod = self._modificabile(avvisa=False)
+        for w in (self.b_traccia, self.b_dividi, self.b_unisci, self.b_scala, self.s_metri):
+            w.setEnabled(mod)
+        self._aggiorna_aiuto()
         r = self.elenco.currentRow()
         self.b_prec.setEnabled(r > 0)
         self.b_succ.setEnabled(r < self.elenco.count() - 1)
@@ -630,7 +665,9 @@ class PaginaRevisione(QWidget):
             comune = P.scala_comune(s.rapporto)
             self.l_rapporto.setText(f'1:{round(s.rapporto)}')
             self.l_fonte.setText(fonte + ('' if comune else f' · <b style="color:{S.AMBRA}">insolita</b>'))
-            self.l_scala.setText('Trascina i punti rossi sulle tacche per correggerla.')
+            self.l_scala.setText('Trascina i punti rossi sulle tacche per correggerla.'
+                                 if self._modificabile(avvisa=False) else
+                                 'Per correggerla premi «Riapri».')
             self.s_metri.blockSignals(True)
             self.s_metri.setValue(s.metri)
             self.s_metri.blockSignals(False)
@@ -667,7 +704,12 @@ class PaginaRevisione(QWidget):
         if orfani:
             testo += (f'<br><span style="color:{S.ROSSO}; font-size:13px; font-weight:400">'
                       'Alcune zone hanno un colore tolto dall\'elenco</span>')
+        doppia = self.pl.area_sovrapposta_m2() if self.pl and ppm else 0.0
+        if doppia >= SOGLIA_M2:
+            testo += (f'<br><span style="color:{S.ROSSO}; font-size:13px; font-weight:400">'
+                      f'Attenzione: {formato_m2(doppia)} coperti da più zone (contati due volte)</span>')
         self.l_totale.setText(testo)
+        self._aggiorna_tutte()
         sel = [z for z in (self.pl.zone if self.pl else []) if z.id in self.selezione]
         if not sel:
             self.l_selezione.setText('')
@@ -675,9 +717,10 @@ class PaginaRevisione(QWidget):
             a = sum(z.area_m2(ppm) for z in sel) if ppm else 0
             self.l_selezione.setText(f'{plurale(len(sel), "zona selezionata", "zone selezionate")}: {formato_m2(a)}. '
                                      'Clic su un colore per cambiarlo.')
-        self.b_cancella.setEnabled(bool(sel))
-        self.b_annulla.setEnabled(bool(self.pl and self.pl.storia))
-        self.b_ripeti.setEnabled(bool(self.pl and self.pl.futuro))
+        mod = self._modificabile(avvisa=False)
+        self.b_cancella.setEnabled(bool(sel) and mod)
+        self.b_annulla.setEnabled(bool(self.pl and self.pl.storia) and mod)
+        self.b_ripeti.setEnabled(bool(self.pl and self.pl.futuro) and mod)
         self.b_unisci.setToolTip('Unisce le zone selezionate comprendendo i muri interni' if len(sel) >= 2 else
                                  'Nessuna selezione: unisce tutte le zone vicine del colore scelto, '
                                  'comprendendo i muri interni')
@@ -693,25 +736,87 @@ class PaginaRevisione(QWidget):
                                     'Prima di confermare imposta la scala (due clic su una misura nota).')
                 self.b_conferma.setChecked(False)
                 return
+            doppia = pl.area_sovrapposta_m2()
+            if doppia >= SOGLIA_M2:
+                r = QMessageBox.question(
+                    self, 'Zone sovrapposte',
+                    f'{formato_m2(doppia)} sono coperti da più zone e nei totali vengono contati due volte.\n\n'
+                    'Vuoi confermare lo stesso?', QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+                if r != QMessageBox.Yes:
+                    self.b_conferma.setChecked(False)
+                    return
+            self.annulla_traccia()
+            self.imposta_modo(MODO_ASSEGNA)
             pl.stato, pl.motivi = CONFERMATA, []
         else:
             pl.stato = PRONTA
-        self._dopo_modifica(tutto=False)
+            pl.ricalcola_stato()
+        self._dopo_modifica(tutto=True)
         self._aggiorna_voce_elenco()
         if checked:
             QTimer.singleShot(250, lambda: self.vai(+1))
 
     def _ricalcola_stato(self):
-        """Dopo una correzione della scala, i motivi relativi alla scala decadono."""
-        pl = self.pl
-        if pl.stato == DA_CONTROLLARE:
-            pl.motivi = [m for m in pl.motivi if 'scala' not in m.lower() and 'quota' not in m.lower()
-                         and 'tacche' not in m.lower()]
-            if pl.scala and pl.scala.valida() and P.scala_comune(pl.scala.rapporto) is None:
-                pl.motivi.append('Scala insolita (1:%d): controlla i due punti' % round(pl.scala.rapporto))
-            if not pl.motivi:
-                pl.stato = PRONTA
-            self._aggiorna_voce_elenco()
+        """Dopo una correzione della scala, i motivi relativi alla scala si aggiornano."""
+        if self.pl is None:
+            return
+        self.pl.ricalcola_stato()
+        self._aggiorna_voce_elenco()
+
+    def _modificabile(self, avvisa=True):
+        """Una planimetria confermata si guarda ma non si modifica: prima va riaperta."""
+        if self.pl is None:
+            return False
+        if self.pl.stato != CONFERMATA:
+            return True
+        if avvisa:
+            self.l_selezione.setText(MSG_CONFERMATA)
+        return False
+
+    def _aggiorna_aiuto(self):
+        if self.pl is not None and self.pl.stato == CONFERMATA:
+            self.l_aiuto.setText(AIUTO_CONFERMATA)
+        elif self.modo == MODO_DIVIDI and self.zona_selezionata() is None:
+            self.l_aiuto.setText('Dividi: prima clicca la zona da dividere, poi traccia la linea di taglio.')
+        else:
+            self.l_aiuto.setText(AIUTI[self.modo])
+
+    def _aggiorna_tutte(self):
+        """Totali per colore di tutte le planimetrie della cartella."""
+        if not hasattr(self, 'l_tutte'):
+            return
+        p = self.progetto
+        tot, con_zone, senza_scala = {}, 0, 0
+        for pl in (p.planimetrie if p else []):
+            if not pl.zone:
+                continue
+            if not pl.pt_per_m:
+                senza_scala += 1
+                continue
+            con_zone += 1
+            for k, v in pl.totali().items():
+                tot[k] = tot.get(k, 0.0) + v
+        grigio = S.TESTO_2
+        if not tot:
+            self.l_tutte.setText(f'<span style="color:{grigio}">Ancora nessuna zona colorata.</span>'
+                                 + (f'<br><span style="color:{S.ROSSO}">{plurale(senza_scala, "planimetria", "planimetrie")}'
+                                    ' con zone ma senza scala</span>' if senza_scala else ''))
+            return
+        ordine = [c.id for c in self.imp.colori] + sorted(k for k in tot if self.imp.colore(k) is None)
+        righe = []
+        for k in ordine:
+            if tot.get(k, 0) <= 0:
+                continue
+            c = self.imp.colore(k)
+            nome, hx = (c.nome, c.hex) if c else ('Colore tolto', '#888888')
+            righe.append(f'<tr><td><span style="color:{hx}">■</span>&nbsp;{escape(nome)}</td>'
+                         f'<td align="right">{formato_m2(tot[k])}</td></tr>')
+        righe.append(f'<tr><td><b>Totale</b></td><td align="right"><b>{formato_m2(sum(tot.values()))}</b></td></tr>')
+        nota = plurale(con_zone, 'planimetria con zone', 'planimetrie con zone')
+        if senza_scala:
+            nota += f'<br><span style="color:{S.ROSSO}">{senza_scala} senza scala: non contate</span>'
+        self.l_tutte.setText(f'<table width="100%" cellspacing="0" cellpadding="2">{"".join(righe)}</table>'
+                             f'<span style="color:{grigio}; font-size:13px">{nota}</span>')
 
     def _dopo_modifica(self, tutto=False):
         self.ridisegna(tutto=tutto)
@@ -724,11 +829,12 @@ class PaginaRevisione(QWidget):
             self.selezione = []
             if self.pl:
                 self.ridisegna()
+        if modo != MODO_ASSEGNA and self.pl is not None and not self._modificabile():
+            modo = MODO_ASSEGNA
         self.modo = modo
         self.b_scala.blockSignals(True)
         self.b_scala.setChecked(modo == MODO_SCALA)
         self.b_scala.blockSignals(False)
-        self.l_aiuto.setText(AIUTI[modo])
         self.vista.setCursor(Qt.CrossCursor if modo != MODO_ASSEGNA else Qt.ArrowCursor)
         self._modo_cambiato()
 
@@ -739,8 +845,7 @@ class PaginaRevisione(QWidget):
             b.blockSignals(True)
             b.setChecked(self.modo == m)
             b.blockSignals(False)
-        if self.modo == MODO_DIVIDI and self.zona_selezionata() is None:
-            self.l_aiuto.setText('Dividi: prima clicca la zona da dividere, poi traccia la linea di taglio.')
+        self._aggiorna_aiuto()
 
     def annulla_traccia(self):
         self.traccia = []
@@ -748,6 +853,8 @@ class PaginaRevisione(QWidget):
 
     # =============================================================== scala
     def _scala_spostata(self, k, pos):
+        if not self._modificabile():
+            return
         s = self.pl.scala
         if not getattr(self, '_scala_in_corso', False):
             self.pl.memorizza()
@@ -760,6 +867,8 @@ class PaginaRevisione(QWidget):
         self._aggiorna_scala_testo()
 
     def _scala_rilasciata(self):
+        if not getattr(self, '_scala_in_corso', False):
+            return
         self._scala_in_corso = False
         self._ricalcola_stato()
         self._dopo_modifica(tutto=True)
@@ -767,6 +876,9 @@ class PaginaRevisione(QWidget):
     def _metri_cambiati(self):
         s = self.pl.scala if self.pl else None
         if s is None or abs(s.metri - self.s_metri.value()) < 1e-9:
+            return
+        if not self._modificabile():
+            self._aggiorna_scala_testo()
             return
         self.pl.memorizza()
         s.metri = self.s_metri.value()
@@ -777,7 +889,7 @@ class PaginaRevisione(QWidget):
     def _fine_scala(self):
         (x1, y1), (x2, y2) = self.traccia[:2]
         self.annulla_traccia()
-        if math.dist((x1, y1), (x2, y2)) < 2:
+        if math.dist((x1, y1), (x2, y2)) < 2 or not self._modificabile():
             return
         metri, ok = QInputDialog.getDouble(self, 'Scala', 'Quanti metri ci sono fra i due punti?',
                                            self.pl.scala.metri if self.pl.scala else 10.0, 0.1, 1000, 2)
@@ -865,12 +977,27 @@ class PaginaRevisione(QWidget):
             return
         p = self.proposta_in(x, y)
         if p is not None:
-            if not self.colore:
+            if not self.colore or not self._modificabile():
                 return
+            altre = [z.punti for z in pl.zone]
+            soglia = self._soglia_pt2()
+            anelli = [list(p.punti)]
+            tagliata = False
+            if altre and G.area_coperta(p.punti, altre) >= soglia:
+                # in parte già colorata (es. dopo un'unione): si aggiunge solo la parte libera
+                anelli = G.togli_coperto(p.punti, altre, soglia, self._spessore_pt())
+                tagliata = True
+                if not anelli:
+                    self.l_selezione.setText('Questa stanza è già tutta dentro un\'altra zona.')
+                    return
             pl.memorizza()
-            pl.zone.append(Zona(self.colore, list(p.punti), origine=p.tipo))
+            for a in anelli:
+                pl.zone.append(Zona(self.colore, a, origine=p.tipo))
             self.selezione = []
             self._dopo_modifica(tutto=True)
+            if tagliata:
+                self.l_selezione.setText('Una parte della stanza era già in un\'altra zona: '
+                                         'è stata aggiunta solo la parte libera.')
             return
         if self.selezione:
             self.selezione = []
@@ -884,7 +1011,7 @@ class PaginaRevisione(QWidget):
             self._fine_divisione()
         elif self.modo == MODO_ASSEGNA:
             z = self.zona_selezionata()
-            if z is None:
+            if z is None or not self._modificabile(avvisa=False):
                 return
             # doppio clic vicino a un lato: nuovo vertice
             best, bi = None, None
@@ -911,13 +1038,13 @@ class PaginaRevisione(QWidget):
             self._fine_divisione()
             return
         z = self.zona_selezionata()
-        if z is None:
+        if z is None or not self._modificabile(avvisa=False):
             return
         i = min(range(len(z.punti)), key=lambda k: math.dist(z.punti[k], (x, y)))
         if self._vicino(z.punti[i], (x, y), 10):
             if len(z.punti) <= 3:
                 QMessageBox.information(self, 'Zona', 'Una zona deve avere almeno 3 punti. '
-                                        'Per toglierla usa "Cancella zona".')
+                                        'Per toglierla usa «Cancella».')
                 return
             self.pl.memorizza()
             del z.punti[i]
@@ -930,15 +1057,65 @@ class PaginaRevisione(QWidget):
         while len(pts) >= 2 and self._vicino(pts[-1], pts[-2], 3):
             pts.pop()
         self.annulla_traccia()
-        if len(pts) < 3 or G.area_anello(pts) < 1:
+        if len(pts) < 3 or G.area_anello(pts) < 1 or not self._modificabile():
             return
         anelli = G.a_anelli(G.a_geometria(pts))
         if not anelli:
             return
-        self.pl.memorizza()
-        for a in anelli:
-            self.pl.zone.append(Zona(self.colore, a, origine='mano'))
+        pl = self.pl
+        soglia = self._soglia_pt2()
+        altre = [z.punti for z in pl.zone]
+        coperta = sum(G.area_coperta(a, altre) for a in anelli) if altre else 0.0
+        zone = list(pl.zone)
+        if coperta >= soglia:
+            scelta = self._chiedi_sovrapposizione(coperta)
+            if scelta is None:
+                return
+            if scelta == 'nuova':
+                anelli = [b for a in anelli for b in G.togli_coperto(a, altre, soglia, self._spessore_pt())]
+                if not anelli:
+                    QMessageBox.information(self, 'Traccia a mano', 'La zona tracciata è già tutta colorata.')
+                    return
+            else:
+                zone = []
+                for z in pl.zone:
+                    if G.area_coperta(z.punti, anelli) < soglia:
+                        zone.append(z)
+                        continue
+                    for k, parte in enumerate(G.togli_coperto(z.punti, anelli, soglia, self._spessore_pt())):
+                        zone.append(Zona(z.colore, parte, z.id if k == 0 else nuovo_id(), z.origine))
+        pl.memorizza()
+        pl.zone = zone + [Zona(self.colore, a, origine='mano') for a in anelli]
+        self.selezione = [i for i in self.selezione if any(z.id == i for z in pl.zone)]
         self._dopo_modifica(tutto=True)
+
+    def _soglia_pt2(self):
+        """SOGLIA_M2 in punti² (qualche punto² se la scala manca)."""
+        ppm = self.pl.pt_per_m if self.pl else 0
+        return SOGLIA_M2 * ppm ** 2 if ppm else 4.0
+
+    def _spessore_pt(self):
+        """Strisce più sottili di così (5 cm, almeno un pixel e mezzo della scansione) sono resti
+        dei bordi quasi coincidenti: non diventano zone."""
+        ppm = self.pl.pt_per_m if self.pl else 0
+        return max(0.05 * ppm, 1.5 * 72 / P.DPI)
+
+    def _chiedi_sovrapposizione(self, coperta_pt2):
+        ppm = self.pl.pt_per_m
+        quanto = f'{formato_m2(coperta_pt2 / ppm ** 2)} già colorati' if ppm else 'una parte già colorata'
+        box = QMessageBox(self)
+        box.setWindowTitle('Zone sovrapposte')
+        box.setIcon(QMessageBox.Question)
+        box.setText(f'La zona tracciata copre {quanto} da altre zone.\n'
+                    'Se restassero sovrapposte, quella superficie verrebbe contata due volte.')
+        b_nuova = box.addButton('Togli dalla nuova la parte già colorata', QMessageBox.AcceptRole)
+        b_sotto = box.addButton('Togli la parte dalle zone sotto', QMessageBox.AcceptRole)
+        box.addButton('Annulla', QMessageBox.RejectRole)
+        box.setDefaultButton(b_nuova)
+        box.exec()
+        c = box.clickedButton()
+        box.deleteLater()
+        return 'nuova' if c is b_nuova else 'sotto' if c is b_sotto else None
 
     def _fine_divisione(self):
         pts = list(self.traccia)
@@ -946,7 +1123,7 @@ class PaginaRevisione(QWidget):
             pts.pop()
         self.annulla_traccia()
         z = self.zona_selezionata()
-        if z is None or len(pts) < 2:
+        if z is None or len(pts) < 2 or not self._modificabile():
             return
         parti = G.dividi(z.punti, pts)
         if len(parti) < 2:
@@ -962,7 +1139,7 @@ class PaginaRevisione(QWidget):
 
     def unisci(self):
         pl = self.pl
-        if pl is None:
+        if pl is None or not self._modificabile():
             return
         if not pl.pt_per_m:
             QMessageBox.information(self, 'Unisci', 'Prima imposta la scala: serve per sapere quanto sono spessi i muri.')
@@ -1008,7 +1185,7 @@ class PaginaRevisione(QWidget):
         self._dopo_modifica(tutto=True)
 
     def cancella(self):
-        if not self.pl or not self.selezione:
+        if not self.pl or not self.selezione or not self._modificabile():
             return
         self.pl.memorizza()
         self.pl.zone = [z for z in self.pl.zone if z.id not in self.selezione]
@@ -1016,14 +1193,15 @@ class PaginaRevisione(QWidget):
         self._dopo_modifica(tutto=True)
 
     def annulla(self):
-        if self.pl and self.pl.annulla():
+        if self.pl and self.pl.storia and self._modificabile() and self.pl.annulla():
             self.selezione = [i for i in self.selezione if any(z.id == i for z in self.pl.zone)]
             self._ricalcola_stato()
             self._dopo_modifica(tutto=True)
 
     def ripeti(self):
-        if self.pl and self.pl.ripeti():
+        if self.pl and self.pl.futuro and self._modificabile() and self.pl.ripeti():
             self.selezione = [i for i in self.selezione if any(z.id == i for z in self.pl.zone)]
+            self._ricalcola_stato()
             self._dopo_modifica(tutto=True)
 
     def _movimento(self, p):
@@ -1034,7 +1212,7 @@ class PaginaRevisione(QWidget):
 
     def _vertice_spostato(self, i, pos):
         z = self.zona_selezionata()
-        if z is None or i >= len(z.punti):
+        if z is None or i >= len(z.punti) or not self._modificabile(avvisa=False):
             return
         if not getattr(self, '_vertice_in_corso', False):
             self.pl.memorizza()

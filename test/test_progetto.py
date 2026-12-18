@@ -5,8 +5,11 @@ RAD = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(RAD))
 sys.path.insert(0, str(RAD / 'test'))
 
-from motore import elabora as E  # noqa: E402
-from motore.progetto import Progetto, Zona, Impostazioni, CONFERMATA, DA_CONTROLLARE, nuovo_id  # noqa: E402
+import shutil  # noqa: E402
+
+from motore import elabora as E, pdf as P  # noqa: E402
+from motore.progetto import (Progetto, Planimetria, Zona, Impostazioni, CONFERMATA, DA_CONTROLLARE,  # noqa: E402
+                             PRONTA, nuovo_id, zone_per_colore_altrove)
 from strumenti import sintetico as S  # noqa: E402
 
 
@@ -44,9 +47,35 @@ def test_file_cambiato_da_controllare(tmp_path):
     p.applica_risultato(pl, E.analizza_pagina(cart / 'a.pdf', 0))
     pl.stato = CONFERMATA
     f = cart / 'a.pdf'
+    # solo l'ora di modifica cambia (copia, chiavetta): il contenuto è lo stesso
     os.utime(f, (time.time() + 100, time.time() + 100))
     p.aggiorna_elenco({'a.pdf': 1, 'b.pdf': 2})
+    assert pl.stato == CONFERMATA and not pl.motivi
+    # il contenuto cambia davvero
+    S.scrivi_pdf(f, con_scala=False)
+    os.utime(f, (time.time() + 300, time.time() + 300))
+    p.aggiorna_elenco({'a.pdf': 1, 'b.pdf': 2})
     assert pl.stato == DA_CONTROLLARE and any('cambiato' in m for m in pl.motivi)
+
+
+def test_file_ora_legale_su_salvataggi_vecchi(tmp_path):
+    """Salvataggi senza impronta del contenuto: un'ora esatta di differenza (ora legale
+    sulle chiavette FAT) o 2 secondi (arrotondamento FAT) non sono un file cambiato."""
+    import os
+    cart, p = prepara(tmp_path)
+    pl = p.planimetrie[0]
+    p.applica_risultato(pl, E.analizza_pagina(cart / 'a.pdf', 0))
+    pl.stato, pl.hash = CONFERMATA, ''
+    f = cart / 'a.pdf'
+    t = f.stat().st_mtime
+    for spostamento in (3600, 2, -3600):
+        os.utime(f, (t + spostamento, t + spostamento))
+        p.aggiorna_elenco({'a.pdf': 1, 'b.pdf': 2})
+        assert pl.stato == CONFERMATA, spostamento
+        pl.hash = ''
+    os.utime(f, (t + 500, t + 500))
+    p.aggiorna_elenco({'a.pdf': 1, 'b.pdf': 2})
+    assert pl.stato == DA_CONTROLLARE
 
 
 def test_annulla_ripeti(tmp_path):
@@ -85,3 +114,96 @@ def test_impostazioni_colori(tmp_path):
 def test_formato_id():
     i = nuovo_id()
     assert [len(x) for x in i.split('-')] == [8, 4, 4, 16]
+
+
+def test_salvataggio_rovinato_usa_la_copia_di_sicurezza(tmp_path):
+    cart, p = prepara(tmp_path)
+    pl = p.planimetrie[0]
+    pl.zone.append(Zona('c1', [(0, 0), (10, 0), (10, 10)]))
+    p.salva()
+    pl.zone.append(Zona('c2', [(20, 0), (30, 0), (30, 10)]))
+    p.salva()                                 # il salvataggio precedente diventa la copia
+    assert p.percorso_copia.exists()
+    p.percorso.write_text('{rotto', encoding='utf-8')
+    q = Progetto.apri(cart, p.percorso)
+    assert 'copia di sicurezza' in q.avviso
+    assert len(q.trova('a.pdf#0').zone) == 1
+    assert (p.percorso.parent / 'p.rovinato.json').exists()
+    # rovinati tutti e due: si riparte da capo, ma i file restano per un eventuale recupero
+    p.percorso.write_text('rotto', encoding='utf-8')
+    p.percorso_copia.write_text('rotto anche lei', encoding='utf-8')
+    q = Progetto.apri(cart, p.percorso)
+    assert q.planimetrie == [] and 'da capo' in q.avviso
+    assert (p.percorso.parent / 'p.bak.rovinato.json').exists()
+
+
+def test_rielaborare_una_planimetria_confermata(tmp_path):
+    cart, p = prepara(tmp_path)
+    pl = p.planimetrie[0]
+    p.applica_risultato(pl, E.analizza_pagina(cart / 'a.pdf', 0))
+    pl.zone.append(Zona('c1', pl.proposte[0].punti))
+    pl.stato, pl.motivi = CONFERMATA, []
+    # stessa scala: resta confermata con le sue zone
+    p.applica_risultato(pl, E.analizza_pagina(cart / 'a.pdf', 0))
+    assert pl.stato == CONFERMATA and len(pl.zone) == 1
+    # scala diversa: da controllare, con il motivo scritto
+    r = E.analizza_pagina(cart / 'a.pdf', 0)
+    s = r.scala
+    r.scala = P.Scala(s.x1, s.y1, s.x2, s.y1 + (s.y2 - s.y1) * 1.1, s.metri, 'pdf')
+    p.applica_risultato(pl, r)
+    assert pl.stato == DA_CONTROLLARE and any('scala è diversa' in m for m in pl.motivi)
+    # la scala sistemata a mano resta
+    pl.scala = P.Scala(s.x1, s.y1, s.x2, s.y2, 5.0, 'manuale')
+    pl.stato, pl.motivi = CONFERMATA, []
+    p.applica_risultato(pl, E.analizza_pagina(cart / 'a.pdf', 0))
+    assert pl.scala.fonte == 'manuale' and pl.scala.metri == 5.0 and pl.stato == CONFERMATA
+    # senza zone la rielaborazione riparte da zero
+    q = p.trova('b.pdf#0')
+    p.applica_risultato(q, E.analizza_pagina(cart / 'b.pdf', 0))
+    assert q.stato == PRONTA
+
+
+def test_lavoro_ritrovato_se_la_cartella_cambia(tmp_path, monkeypatch):
+    monkeypatch.setenv('AREAPLAN_DATI', str(tmp_path / 'dati'))
+    cart = tmp_path / 'vecchia'
+    S.scrivi_pdf(cart / 'a.pdf')
+    S.scrivi_pdf(cart / 'b.pdf', pagine=2)
+    p = Progetto.apri(cart)
+    assert p.nuovo
+    p.aggiorna_elenco({'a.pdf': 1, 'b.pdf': 2})
+    pl = p.trova('a.pdf#0')
+    p.applica_risultato(pl, E.analizza_pagina(cart / 'a.pdf', 0))
+    pl.zone.append(Zona('c1', pl.proposte[0].punti))
+    p.cartella_export = str(cart.resolve() / 'Misure X')       # assoluta, come nelle versioni vecchie
+    p.salva()
+    nuova = tmp_path / 'nuova'
+    shutil.move(str(cart), str(nuova))
+    q = Progetto.apri(nuova)
+    assert q.nuovo and not q.planimetrie
+    info = Progetto.cerca_lavoro_spostato(nuova, ['a.pdf', 'b.pdf'])
+    assert info and not info['esiste'] and info['zone'] == 1 and info['planimetrie'] == 1
+    q.riprendi_lavoro(info)
+    q.aggiorna_elenco({'a.pdf': 1, 'b.pdf': 2})
+    r = q.trova('a.pdf#0')
+    assert len(r.zone) == 1 and r.stato == pl.stato and not any('cambiato' in m for m in r.motivi)
+    assert q.cartella_esportazione() == nuova.resolve() / 'Misure X'
+    q.salva()
+    assert not Progetto.apri(nuova).nuovo
+    # stessi nomi ma PDF diversi: non è lo stesso lavoro
+    altra = tmp_path / 'altra'
+    S.scrivi_pdf(altra / 'a.pdf', con_scala=False)
+    S.scrivi_pdf(altra / 'b.pdf', con_scala=False)
+    assert Progetto.cerca_lavoro_spostato(altra, ['a.pdf', 'b.pdf']) is None
+
+
+def test_colori_usati_nelle_altre_cartelle(tmp_path, monkeypatch):
+    monkeypatch.setenv('AREAPLAN_DATI', str(tmp_path / 'dati'))
+    for nome, colore in (('uno', 'c1'), ('due', 'c3')):
+        p = Progetto(tmp_path / nome)
+        p.planimetrie = [Planimetria('a.pdf', 0, stato=PRONTA,
+                                     zone=[Zona(colore, [(0, 0), (9, 0), (9, 9)]),
+                                           Zona(colore, [(20, 0), (29, 0), (29, 9)])])]
+        p.salva()
+    p.salva()                                   # con la copia di sicurezza: non va contata due volte
+    altrove = zone_per_colore_altrove(escludi=Progetto.percorso_predefinito(tmp_path / 'uno'))
+    assert altrove == {'c3': [('due', 2)]}

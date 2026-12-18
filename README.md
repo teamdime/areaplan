@@ -25,4 +25,7 @@ python -m pytest
 Lo compila GitHub Actions (`.github/workflows/windows.yml`) a ogni push: test, PyInstaller
 (`AreaPlan.spec`, un solo file `AreaPlan.exe`), prova automatica dell'eseguibile
 (`AreaPlan.exe --autotest CARTELLA`) e istruzioni di una pagina (`Istruzioni AreaPlan.pdf`).
-Si scaricano dalla pagina dell'esecuzione, sezione *Artifacts*, archivio `AreaPlan-Windows`.
+Si scaricano dalla pagina dell'esecuzione, sezione *Artifacts*, archivio `AreaPlan-Windows`
+(gli Artifacts scadono dopo 90 giorni). Da `main` l'eseguibile viene anche pubblicato fra le
+versioni del repository (*Releases*, `AreaPlan-Windows.zip`), dove resta: la versione è in
+`interfaccia/info.py` e in `versione.txt`, e con la stessa versione il file viene sostituito.

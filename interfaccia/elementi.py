@@ -5,9 +5,9 @@ dal tema di Windows.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QRectF, QSize, QPointF
+from PySide6.QtCore import Qt, QRectF, QSize, QPointF, QEvent
 from PySide6.QtGui import QColor, QPainter, QPen, QBrush, QFont, QFontMetrics, QPainterPath
-from PySide6.QtWidgets import QStyledItemDelegate, QStyle, QFrame, QHBoxLayout, QLabel, QWidget
+from PySide6.QtWidgets import QStyledItemDelegate, QStyle, QFrame
 
 from . import stile as S
 
@@ -73,6 +73,14 @@ class DelegatoScheda(QStyledItemDelegate):
 
     def sizeHint(self, opt, idx):
         return QSize(self.LARGO, self.ALTO_IMG + self.ALTO_TESTO)
+
+    def editorEvent(self, ev, model, opt, idx):
+        # La spunta la cambia il clic su tutta la scheda (PaginaScelta._clic). Senza questo
+        # Qt la cambierebbe anche da sé nel punto dove metterebbe la sua casella standard,
+        # e i due cambi si annullerebbero.
+        if ev.type() in (QEvent.MouseButtonPress, QEvent.MouseButtonRelease, QEvent.MouseButtonDblClick):
+            return False
+        return super().editorEvent(ev, model, opt, idx)
 
     def paint(self, p, opt, idx):
         p.save()

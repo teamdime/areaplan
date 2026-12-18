@@ -149,7 +149,7 @@ def maschera_a_anelli(maschera, ox, oy, k, semplifica_px=0.7):
             continue
         p = p.buffer(0) if not p.is_valid else p
         # i contorni passano dai centri dei pixel (pixel i -> centro i+0.5 dopo la
-    # traslazione sotto): allarga di mezzo pixel
+        # traslazione sotto): allarga di mezzo pixel
         p = p.buffer(0.5, join_style=MITRE, mitre_limit=2)
         polys.append(p)
     g = unary_union(polys) if polys else Polygon()
@@ -226,6 +226,47 @@ def sottrai(anello, altri):
     for a in altri:
         g = g.difference(a_geometria(a))
     return a_anelli(g)
+
+
+def area_sovrapposta(anelli) -> float:
+    """Area (punti²) coperta da più di una zona: con zone che si sovrappongono la stessa
+    superficie verrebbe contata due volte nei totali."""
+    gs = [a_geometria(a) for a in anelli if len(a) >= 3]
+    gs = [g for g in gs if not g.is_empty]
+    if len(gs) < 2:
+        return 0.0
+    tot = 0.0
+    a, b = shapely.STRtree(gs).query(gs, predicate='intersects')
+    for i, j in zip(a, b):
+        if i < j:
+            tot += gs[i].intersection(gs[j]).area
+    return tot
+
+
+def area_coperta(anello, altri) -> float:
+    """Area (punti²) di `anello` già coperta dagli anelli `altri`."""
+    altri = [a for a in altri if len(a) >= 3]
+    if not altri or len(anello) < 3:
+        return 0.0
+    return a_geometria(anello).intersection(unary_union([a_geometria(a) for a in altri])).area
+
+
+def togli_coperto(anello, altri, area_minima=0.0, spessore_minimo=0.0):
+    """Parti di `anello` non coperte dagli anelli `altri`. Si scartano i frammenti più piccoli
+    di area_minima (punti²) e le strisce più sottili di spessore_minimo (punti): sono i resti
+    dei bordi quasi coincidenti, non superfici vere."""
+    g = a_geometria(anello)
+    if altri:
+        g = g.difference(unary_union([a_geometria(a) for a in altri]))
+    out = []
+    for a in a_anelli(g):
+        ga = a_geometria(a)
+        if ga.area < area_minima:
+            continue
+        if spessore_minimo > 0 and ga.buffer(-spessore_minimo / 2, join_style='mitre').is_empty:
+            continue
+        out.append(a)
+    return out
 
 
 def sovrapposizione(a, b) -> float:

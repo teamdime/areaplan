@@ -128,6 +128,7 @@ QLabel#avviso {{ background: {AMBRA_CHIARO}; border: 1px solid {AMBRA_BORDO}; bo
 QLineEdit, QDoubleSpinBox, QSpinBox, QComboBox {{ background: {CARTA}; color: {TESTO}; border: 1px solid {BORDO_FORTE};
     border-radius: 10px; padding: 0 10px; min-height: 40px; selection-background-color: {BLU}; selection-color: white; }}
 QLineEdit:focus, QDoubleSpinBox:focus, QSpinBox:focus, QComboBox:focus {{ border: 2px solid {BLU}; }}
+QLineEdit:disabled, QDoubleSpinBox:disabled, QSpinBox:disabled, QComboBox:disabled {{ background: #F6F7F9; color: {SPENTO}; border-color: {BORDO}; }}
 QDoubleSpinBox::up-button, QDoubleSpinBox::down-button, QSpinBox::up-button, QSpinBox::down-button {{ width: 22px; border: none; }}
 QComboBox QAbstractItemView {{ background: {CARTA}; color: {TESTO}; selection-background-color: {BLU_CHIARO};
     selection-color: {TESTO}; border: 1px solid {BORDO}; }}
@@ -225,6 +226,7 @@ TRATTI = {
     'pagina': '<path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5"/>',
     'freccia': '<path d="M5 12h14M13 6l6 6-6 6"/>',
     'riapri': '<path d="M4 12a8 8 0 1 0 3-6.3"/><path d="M4 4v5h5"/>',
+    'aiuto': '<circle cx="12" cy="12" r="9"/><path d="M9.6 9.4a2.5 2.5 0 014.9.6c0 1.6-2.5 2.1-2.5 3.6M12 17h.01"/>',
 }
 
 

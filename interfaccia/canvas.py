@@ -5,14 +5,12 @@ e ridotta nella scena.
 """
 from __future__ import annotations
 
-import math
-
-from PySide6.QtCore import Qt, Signal, QPointF, QRectF, QTimer
+from PySide6.QtCore import Qt, Signal, QPointF, QRectF
 from PySide6.QtGui import (QBrush, QColor, QPainter, QPainterPath, QPen, QPolygonF, QPixmap,
-                           QImage, QFont, QCursor)
+                           QImage, QFont)
 from PySide6.QtWidgets import (QGraphicsView, QGraphicsScene, QGraphicsPixmapItem, QGraphicsPathItem,
                                QGraphicsEllipseItem, QGraphicsLineItem, QGraphicsSimpleTextItem,
-                               QGraphicsItem, QGraphicsRectItem)
+                               QGraphicsItem, QGraphicsRectItem, QApplication)
 
 from motore import geometria as G
 from .testi import formato_m2
@@ -87,6 +85,8 @@ class Vista(QGraphicsView):
         self.setBackgroundBrush(QBrush(QColor('#e9e9e9')))
         self.setFocusPolicy(Qt.StrongFocus)
         self._pan = None
+        self._premuto = None          # clic sinistro in attesa: (posizione, modificatori)
+        self._cursore = None          # cursore da rimettere dopo lo spostamento del foglio
         self.immagine = None
         self.item_proposte = []
         self.item_zone = {}
@@ -115,6 +115,7 @@ class Vista(QGraphicsView):
         self.scena.clear()
         self.item_proposte, self.item_zone, self.item_etichette = [], {}, []
         self.item_scala, self.maniglie_vertici, self.item_traccia = [], [], []
+        self.evidenziata = None
         self.immagine = None
         if messaggio:
             t = self.scena.addSimpleText(messaggio, QFont('Segoe UI', 14))
@@ -167,8 +168,11 @@ class Vista(QGraphicsView):
         """Evidenzia la stanza proposta sotto il mouse."""
         if self.evidenziata is item:
             return
-        if self.evidenziata is not None and self.evidenziata.scene() is self.scena:
-            self.evidenziata.setBrush(self.evidenziata.data(1))
+        try:
+            if self.evidenziata is not None and self.evidenziata.scene() is self.scena:
+                self.evidenziata.setBrush(self.evidenziata.data(1))
+        except RuntimeError:        # elemento già tolto dalla scena e cancellato
+            pass
         self.evidenziata = None
         if item is not None and item.scene() is self.scena:
             c = QColor(item.pen().color())
@@ -234,7 +238,7 @@ class Vista(QGraphicsView):
                 lw, lh, tw, sel = d
                 q.setVisible(sel or (lw * s >= tw * 0.8 and lh * s >= 12))
 
-    def disegna_scala(self, scala):
+    def disegna_scala(self, scala, modificabile=True):
         for it in self.item_scala:
             self.scena.removeItem(it)
         self.item_scala = []
@@ -265,6 +269,10 @@ class Vista(QGraphicsView):
                          lambda it, pos, k=k: self._sposta_scala(k, pos),
                          lambda it: self.scala_rilasciata.emit())
             m.setToolTip('Punto della scala: trascinalo sulla tacca')
+            if not modificabile:
+                m.setFlag(QGraphicsItem.ItemIsMovable, False)
+                m.setCursor(Qt.ArrowCursor)
+                m.setToolTip('Planimetria confermata: per spostare la scala premi «Riapri»')
             m.setData(0, ('scala', k))
             m.setZValue(Z_SCALA + 5)
             self.scena.addItem(m)
@@ -358,10 +366,16 @@ class Vista(QGraphicsView):
         super().fitInView(*a, **k)
         self.aggiorna_etichette()
 
+    def _inizia_spostamento(self, pos):
+        self._pan = pos
+        self._premuto = None
+        if self._cursore is None:
+            self._cursore = self.cursor()
+        self.setCursor(Qt.ClosedHandCursor)
+
     def mousePressEvent(self, e):
         if e.button() == Qt.MiddleButton or (e.button() == Qt.LeftButton and e.modifiers() & Qt.AltModifier):
-            self._pan = e.position()
-            self.setCursor(Qt.ClosedHandCursor)
+            self._inizia_spostamento(e.position())
             return
         d, it = self.oggetto_in(e.position().toPoint())
         if d and d[0] in ('vertice', 'scala'):
@@ -370,22 +384,26 @@ class Vista(QGraphicsView):
                 return
             super().mousePressEvent(e)
             return
-        p = self.mapToScene(e.position().toPoint())
         if e.button() == Qt.LeftButton:
-            self.clic_scena.emit(p, e.modifiers())
+            # il clic vale al rilascio: se intanto il mouse si sposta, si sposta il foglio
+            self._premuto = (e.position(), e.modifiers())
         elif e.button() == Qt.RightButton:
-            self.clic_destro_scena.emit(p)
+            self.clic_destro_scena.emit(self.mapToScene(e.position().toPoint()))
 
     def mouseDoubleClickEvent(self, e):
+        self._premuto = None
         if e.button() == Qt.LeftButton:
             self.doppio_clic_scena.emit(self.mapToScene(e.position().toPoint()))
 
     def mouseMoveEvent(self, e):
+        if self._premuto is not None and e.buttons() & Qt.LeftButton:
+            if (e.position() - self._premuto[0]).manhattanLength() >= QApplication.startDragDistance():
+                self._inizia_spostamento(self._premuto[0])
         if self._pan is not None:
             d = e.position() - self._pan
             self._pan = e.position()
-            self.horizontalScrollBar().setValue(self.horizontalScrollBar().value() - int(d.x()))
-            self.verticalScrollBar().setValue(self.verticalScrollBar().value() - int(d.y()))
+            self.horizontalScrollBar().setValue(self.horizontalScrollBar().value() - int(round(d.x())))
+            self.verticalScrollBar().setValue(self.verticalScrollBar().value() - int(round(d.y())))
             return
         super().mouseMoveEvent(e)
         sotto = None
@@ -403,7 +421,15 @@ class Vista(QGraphicsView):
     def mouseReleaseEvent(self, e):
         if self._pan is not None:
             self._pan = None
-            self.unsetCursor()
+            self._premuto = None
+            if self._cursore is not None:
+                self.setCursor(self._cursore)
+                self._cursore = None
+            return
+        if self._premuto is not None and e.button() == Qt.LeftButton:
+            pos, mod = self._premuto
+            self._premuto = None
+            self.clic_scena.emit(self.mapToScene(pos.toPoint()), mod)
             return
         super().mouseReleaseEvent(e)
 

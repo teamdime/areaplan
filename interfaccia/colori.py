@@ -7,17 +7,20 @@ from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QTableWidget, 
                                QPushButton, QColorDialog, QMessageBox, QHeaderView, QLabel,
                                QAbstractItemView)
 
+from motore.formati import plurale
 from .stile import icona_colore
 
 
 class FinestraColori(QDialog):
-    def __init__(self, impostazioni, zone_per_colore, parent=None):
-        """zone_per_colore: {id colore: numero di zone che lo usano nel progetto}."""
+    def __init__(self, impostazioni, zone_per_colore, parent=None, altrove=None):
+        """zone_per_colore: {id colore: numero di zone che lo usano nel progetto};
+        altrove: {id colore: [(cartella, numero di zone)]} nel lavoro delle altre cartelle."""
         super().__init__(parent)
         self.setWindowTitle('Elenco colori')
         self.resize(560, 560)
         self.imp = impostazioni
         self.usati = zone_per_colore
+        self.altrove = altrove or {}
         self.colori = [type(c)(c.id, c.nome, c.hex) for c in impostazioni.colori]
         lay = QVBoxLayout(self)
         lay.setContentsMargins(24, 20, 24, 18)
@@ -103,8 +106,19 @@ class FinestraColori(QDialog):
         c = self.colori[r]
         n = self.usati.get(c.id, 0)
         if n:
-            QMessageBox.information(self, 'Colore in uso', f'"{c.nome}" è usato da {n} zone: '
+            QMessageBox.information(self, 'Colore in uso',
+                                    f'«{c.nome}» è usato da {plurale(n, "zona", "zone")} di questa cartella: '
                                     'cambia prima il colore di quelle zone.')
+            return
+        altre = self.altrove.get(c.id)
+        if altre:
+            elenco = '\n'.join(f'•  {nome} ({plurale(k, "zona", "zone")})' for nome, k in altre[:8])
+            if len(altre) > 8:
+                elenco += f'\n•  … e altre {len(altre) - 8} cartelle'
+            QMessageBox.information(self, 'Colore in uso',
+                                    f'«{c.nome}» è usato nel lavoro di altre cartelle:\n{elenco}\n\n'
+                                    'Se lo togliessi, lì quelle zone resterebbero senza colore. '
+                                    'Puoi invece cambiargli il nome o il colore.')
             return
         del self.colori[r]
         self._riempi(min(r, len(self.colori) - 1))
@@ -120,6 +134,12 @@ class FinestraColori(QDialog):
         if not self.colori:
             QMessageBox.information(self, 'Colori', 'Serve almeno un colore.')
             return
+        vecchi = self.imp.colori
         self.imp.colori = self.colori
-        self.imp.salva()
+        try:
+            self.imp.salva()
+        except OSError:
+            self.imp.colori = vecchi
+            QMessageBox.warning(self, 'Colori', 'Impossibile salvare l\'elenco dei colori.')
+            return
         super().accept()

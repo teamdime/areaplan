@@ -34,7 +34,7 @@ def esegui(cartella: Path) -> int:
         from PySide6.QtCore import QPointF, Qt, qVersion
         log(f'Qt {qVersion()}')
         from strumenti import sintetico as S
-        from motore import esporta as X, geometria as G
+        from motore import geometria as G
         from motore.progetto import Impostazioni
         from interfaccia.app import crea_app, Finestra, chiudi_avvio
         chiudi_avvio()
@@ -73,6 +73,9 @@ def esegui(cartella: Path) -> int:
         r.unisci()
         assert len(r.pl.zone) == 3
         r._conferma(True)
+        r.selezione = [r.pl.zone[0].id]
+        r.cancella()
+        assert len(r.pl.zone) == 3, 'una planimetria confermata non deve cambiare'
         d = FinestraEsporta(w.progetto, w.imp, w)
         d.e_cart.setText(str(cartella / 'uscita'))
         for unico in (False, True):
@@ -92,6 +95,14 @@ def esegui(cartella: Path) -> int:
             ['Dettaglio zone', 'Totali per colore']
         w.grab().save(str(cartella / 'autotest_schermata.png'))
         w.close()
+        # istruzioni dentro l'eseguibile e versione
+        from PySide6.QtWidgets import QTextBrowser
+        from interfaccia.app import FinestraIstruzioni
+        from interfaccia import info
+        ist = FinestraIstruzioni()
+        assert 'Riapri' in ist.findChild(QTextBrowser).toPlainText(), 'istruzioni mancanti'
+        ist.close()
+        log(info.descrizione())
         # ripresa del lavoro
         w2 = Finestra(Impostazioni(cartella / 'dati' / 'imp.json'))
         w2.riprendi()

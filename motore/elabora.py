@@ -37,6 +37,8 @@ class Risultato:
     proposte: list = field(default_factory=list)
     stato: str = PRONTA
     motivi: list = field(default_factory=list)
+    impronta: str = ''     # del file al momento dell'analisi (vedi pdf.impronta_file)
+    hash: str = ''         # del contenuto (vedi pdf.hash_file)
 
 
 def proposte_da_scansione(img, ppm):
@@ -50,6 +52,10 @@ def proposte_da_scansione(img, ppm):
 
 def analizza_pagina(path, i, scala_nota=None):
     """Analizza la pagina i del PDF. Solleva ErrorePDF per errori di lettura."""
+    try:
+        impronta, contenuto = P.impronta_file(path), P.hash_file(path)
+    except OSError as e:
+        raise P.ErrorePDF('Il file non si può leggere (spostato, cancellato o aperto da un altro programma)') from e
     W, H = P.dimensioni_pagina(path, i)
     motivi = []
     scala = scala_nota
@@ -68,4 +74,4 @@ def analizza_pagina(path, i, scala_nota=None):
     if not stanze:
         motivi.append('Nessun vano trovato: traccia le zone a mano')
     stato = DA_CONTROLLARE if motivi else PRONTA
-    return Risultato(W, H, scala, proposte, stato, motivi)
+    return Risultato(W, H, scala, proposte, stato, motivi, impronta, contenuto)

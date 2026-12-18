@@ -1,8 +1,11 @@
+import os
 import sys
 # Compilazione:  pyinstaller AreaPlan.spec  ->  dist/AreaPlan.exe (un solo file)
 from PyInstaller.utils.hooks import collect_data_files
 
-dati = [('risorse/areaplan.png', 'risorse')]
+dati = [('risorse/areaplan.png', 'risorse'), ('risorse/istruzioni.html', 'risorse')]
+if os.path.exists('risorse/compilazione.txt'):          # data e codice, scritti da GitHub Actions
+    dati.append(('risorse/compilazione.txt', 'risorse'))
 dati += collect_data_files('pdfminer')
 
 a = Analysis(

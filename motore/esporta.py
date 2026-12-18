@@ -9,6 +9,8 @@ import csv
 import datetime
 import io
 import math
+import os
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -16,11 +18,45 @@ import pikepdf
 from pikepdf import Name, Dictionary, Array, String
 
 from . import geometria as G
-from .formati import m2 as fmt_m2, m2_csv, numero
+from .formati import m2 as fmt_m2, m2_csv
 from .progetto import CONFERMATA
 
 SUFFISSO_PDF = '_MISURATA'
 OPACITA = 0.3
+CREATORE = 'AreaPlan'          # scritto nei file creati: AreaPlan sostituisce solo i propri PDF
+
+
+def creato_da_areaplan(percorso) -> bool:
+    """Vero solo per i PDF creati da AreaPlan (anche dalle versioni precedenti, che
+    firmavano le annotazioni). Gli originali e i PDF misurati a mano non lo sono."""
+    try:
+        with pikepdf.open(str(percorso)) as pdf:
+            if str(pdf.docinfo.get('/Creator', '')) == CREATORE:
+                return True
+            for pg in pdf.pages:
+                for a in pg.obj.get('/Annots', None) or []:
+                    if str(a.get('/T', '')) == CREATORE:
+                        return True
+    except Exception:       # noqa: BLE001 - file illeggibile: non è sicuramente nostro
+        return False
+    return False
+
+
+def _scrivi_sicuro(percorso, scrivi):
+    """Scrive in un file temporaneo nella stessa cartella e poi lo mette al suo posto:
+    se qualcosa va storto non resta un file a metà."""
+    percorso = Path(percorso)
+    fd, tmp = tempfile.mkstemp(dir=percorso.parent, prefix='.areaplan-', suffix=percorso.suffix)
+    os.close(fd)
+    try:
+        scrivi(tmp)
+        os.replace(tmp, percorso)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 @dataclass
@@ -129,7 +165,8 @@ def esporta_excel(percorso, planimetrie, impostazioni):
         wt.column_dimensions[get_column_letter(j)].width = 15
     wt.row_dimensions[1].height = 32
     wt.freeze_panes = 'C2'
-    wb.save(str(percorso))
+    wb.properties.creator = CREATORE
+    _scrivi_sicuro(percorso, lambda f: wb.save(str(f)))
     return percorso
 
 
@@ -151,7 +188,8 @@ def testo_csv(planimetrie, impostazioni, con_file=False):
 
 
 def esporta_csv(percorso, planimetrie, impostazioni, con_file=False):
-    Path(percorso).write_bytes(testo_csv(planimetrie, impostazioni, con_file).encode('utf-8'))
+    dati = testo_csv(planimetrie, impostazioni, con_file).encode('utf-8')
+    _scrivi_sicuro(percorso, lambda f: Path(f).write_bytes(dati))
     return percorso
 
 
@@ -350,32 +388,33 @@ def _esporta_pdf(aperti, percorso, gruppi, impostazioni, cartella, riepilogo, so
     for nome, pls in gruppi:
         per_pagina = {pl.pagina: pl for pl in pls}
         src = aperti.enter_context(pikepdf.open(str(Path(cartella) / nome)))   # sola lettura
-        if True:
-            indici = sorted(per_pagina) if solo_pagine_misurate else range(len(src.pages))
-            for i in indici:
-                out.pages.append(src.pages[i])
-                pg = out.pages[-1]
-                pl = per_pagina.get(i)
-                if pl is None or not pl.zone:
-                    continue
-                tr = Trasformazione(pg)
-                ppm = pl.pt_per_m
-                scala_txt = f'1:{round(pl.scala.rapporto)}' if ppm else ''
-                annots = pg.obj.get('/Annots')
-                if annots is None:
-                    pg.obj.Annots = Array()
-                    annots = pg.obj.Annots
-                for z in pl.zone:
-                    c = impostazioni.colore(z.colore)
-                    for a in _annotazioni_zona(out, pg, tr, z, c.hex if c else '#808080', ppm, font, scala_txt):
-                        annots.append(a)
+        indici = sorted(per_pagina) if solo_pagine_misurate else range(len(src.pages))
+        for i in indici:
+            out.pages.append(src.pages[i])
+            pg = out.pages[-1]
+            pl = per_pagina.get(i)
+            if pl is None or not pl.zone:
+                continue
+            tr = Trasformazione(pg)
+            ppm = pl.pt_per_m
+            scala_txt = f'1:{round(pl.scala.rapporto)}' if ppm else ''
+            annots = pg.obj.get('/Annots')
+            if annots is None:
+                pg.obj.Annots = Array()
+                annots = pg.obj.Annots
+            for z in pl.zone:
+                c = impostazioni.colore(z.colore)
+                for a in _annotazioni_zona(out, pg, tr, z, c.hex if c else '#808080', ppm, font, scala_txt):
+                    annots.append(a)
         tutte += pls
     if riepilogo:
         _pagina_riepilogo(out, font, 'Riepilogo superfici per colore', righe_riepilogo(tutte, impostazioni))
     if '/AcroForm' not in out.Root:
         out.Root.AcroForm = Dictionary(DR=Dictionary(Font=Dictionary(Helv=font)), DA=String('/Helv 0 Tf 0 g'),
                                        Fields=Array())
-    out.save(str(percorso))
+    out.docinfo[Name.Creator] = String(CREATORE)
+    out.docinfo[Name.Title] = String('Superfici misurate con AreaPlan')
+    _scrivi_sicuro(percorso, lambda f: out.save(str(f)))
     return percorso
 
 
@@ -392,20 +431,23 @@ class Opzioni:
 
 
 def piano(planimetrie, opz: Opzioni):
-    """Elenco dei file che verranno creati: [(tipo, percorso, [planimetrie])]."""
+    """Elenco dei file che verranno creati: [(tipo, percorso, [planimetrie])].
+    Senza una cartella (assoluta) non si crea niente."""
+    if not (opz.cartella or '').strip() or not Path(opz.cartella).is_absolute():
+        return []
     cart = Path(opz.cartella)
     per_file = {}
     for pl in planimetrie:
         per_file.setdefault(pl.file, []).append(pl)
     out = []
     if opz.unico:
-        base = cart / opz.nome_unico
+        nome = opz.nome_unico          # può contenere punti ("Rossi 12.3"): niente with_suffix
         if opz.excel:
-            out.append(('excel', base.with_suffix('.xlsx'), planimetrie))
+            out.append(('excel', cart / (nome + '.xlsx'), planimetrie))
         if opz.csv:
-            out.append(('csv', base.with_suffix('.csv'), planimetrie))
+            out.append(('csv', cart / (nome + '.csv'), planimetrie))
         if opz.pdf:
-            out.append(('pdf', cart / (opz.nome_unico + '.pdf'), planimetrie))
+            out.append(('pdf', cart / (nome + '.pdf'), planimetrie))
     else:
         for f, pls in per_file.items():
             stem = Path(f).stem
@@ -418,14 +460,28 @@ def piano(planimetrie, opz: Opzioni):
     return out
 
 
+def pdf_protetti(piano_file):
+    """PDF già presenti che l'esportazione non sostituirà: non sono stati creati da AreaPlan
+    (PDF originali, PDF misurati a mano)."""
+    return [Path(f) for tipo, f, _ in piano_file
+            if Path(f).suffix.lower() == '.pdf' and Path(f).exists() and not creato_da_areaplan(f)]
+
+
 def esegui(planimetrie, opz: Opzioni, impostazioni, cartella_pdf, sovrascrivi=True):
-    """Crea i file. Non scrive mai sopra un PDF originale. Restituisce (creati, errori)."""
+    """Crea i file. Non scrive mai sopra un PDF che non è stato creato da AreaPlan
+    (originali, PDF misurati a mano). Restituisce (creati, errori)."""
     creati, errori = [], []
     originali = {(Path(cartella_pdf) / pl.file).resolve() for pl in planimetrie}
+    if planimetrie and (not (opz.cartella or '').strip() or not Path(opz.cartella).is_absolute()):
+        return creati, [('', 'non è stata scelta la cartella dove salvare')]
     for tipo, percorso, pls in piano(planimetrie, opz):
         try:
             if Path(percorso).resolve() in originali:
                 raise ValueError('il file di uscita coinciderebbe con un PDF originale')
+            if Path(percorso).exists() and Path(percorso).suffix.lower() == '.pdf' \
+                    and not creato_da_areaplan(percorso):
+                raise FileExistsError('c\'è già un PDF con questo nome che non è stato creato da AreaPlan: '
+                                      'non viene sostituito')
             if Path(percorso).exists() and not sovrascrivi:
                 raise FileExistsError('esiste già')
             Path(percorso).parent.mkdir(parents=True, exist_ok=True)
@@ -442,6 +498,8 @@ def esegui(planimetrie, opz: Opzioni, impostazioni, cartella_pdf, sovrascrivi=Tr
             creati.append(percorso)
         except PermissionError:
             errori.append((percorso, 'file aperto in un altro programma o cartella protetta'))
+        except FileNotFoundError:
+            errori.append((percorso, 'il PDF originale non si trova più nella cartella'))
         except Exception as e:      # noqa: BLE001 - l'errore va mostrato all'utente, si continua
             errori.append((percorso, str(e) or type(e).__name__))
     return creati, errori

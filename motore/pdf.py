@@ -8,10 +8,12 @@ pdfium non è thread-safe: ogni accesso passa da PDFIUM_LOCK.
 """
 from __future__ import annotations
 
+import hashlib
 import math
 import re
 import threading
 from dataclasses import dataclass, asdict
+from pathlib import Path
 
 import numpy as np
 import cv2
@@ -27,6 +29,58 @@ SCALE_COMUNI = (50, 100, 200, 250, 500, 1000, 2000)
 
 class ErrorePDF(Exception):
     """Errore di lettura con un messaggio comprensibile per l'utente."""
+
+
+# ---------------------------------------------------------------- identità dei file
+def impronta_file(percorso) -> str:
+    """Controllo veloce: dimensione e ora di modifica ("123456-1700000000")."""
+    st = Path(percorso).stat()
+    return f'{st.st_size}-{int(st.st_mtime)}'
+
+
+def hash_file(percorso) -> str:
+    """Impronta del contenuto: uguale solo se il file è proprio lo stesso."""
+    h = hashlib.sha256()
+    with open(percorso, 'rb') as f:
+        for blocco in iter(lambda: f.read(1 << 20), b''):
+            h.update(blocco)
+    return h.hexdigest()[:32]
+
+
+def dimensione_da_impronta(impronta: str):
+    try:
+        return int(str(impronta).split('-')[0])
+    except (ValueError, IndexError):
+        return None
+
+
+def impronte_compatibili(vecchia: str, nuova: str) -> bool:
+    """Per i salvataggi senza impronta del contenuto: stesso file se ha la stessa
+    dimensione e l'ora di modifica cambia solo per arrotondamento (chiavette FAT: 2 s)
+    o di ore intere (ora legale sulle chiavette FAT)."""
+    try:
+        d1, t1 = (int(x) for x in vecchia.split('-'))
+        d2, t2 = (int(x) for x in nuova.split('-'))
+    except (ValueError, AttributeError):
+        return False
+    if d1 != d2:
+        return False
+    delta = abs(t2 - t1)
+    return min(abs(delta - k * 3600) for k in range(0, 15)) <= 2
+
+
+def info_pdf(path):
+    """(numero di pagine, programma che l'ha creato) con una sola apertura."""
+    with PDFIUM_LOCK:
+        doc = apri(path)
+        try:
+            try:
+                creatore = (doc.get_metadata_value('Creator') or '').strip()
+            except Exception:
+                creatore = ''
+            return len(doc), creatore
+        finally:
+            doc.close()
 
 
 def apri(path):
@@ -175,10 +229,59 @@ def scala_comune(rapporto: float, tolleranza=0.02):
 _RE_METRI = re.compile(r'(\d+(?:[.,]\d+)?)\s*metri', re.I)
 
 
+def utente_a_pagina(X, Y, cropbox, rotazione):
+    """Da coordinate dello spazio utente del PDF (origine in basso a sinistra) a coordinate
+    pagina come le mostra pdfium (origine in alto a sinistra del CropBox, pagina ruotata).
+    È l'inversa di esporta.Trasformazione."""
+    cx0, cx1 = sorted((cropbox[0], cropbox[2]))
+    cy0, cy1 = sorted((cropbox[1], cropbox[3]))
+    r = rotazione % 360
+    if r == 90:
+        return Y - cy0, X - cx0
+    if r == 180:
+        return cx1 - X, Y - cy0
+    if r == 270:
+        return cy1 - Y, cx1 - X
+    return X - cx0, cy1 - Y
+
+
+def _plumber_a_utente(p, x, top):
+    """Da coordinate pdfplumber (x, top) allo spazio utente del PDF.
+    pdfplumber parte dalle coordinate di pdfminer (ruotate rispetto al MediaBox) e le
+    ribalta: qui si rifanno gli stessi passi al contrario, così CropBox e rotazione
+    vengono poi gestiti come per il resto del programma."""
+    dev_x = x - p.mediabox[0]
+    dev_y = p.height - (top - p.mediabox[1])
+    x0, y0, x1, y1 = [float(v) for v in p.page_obj.mediabox]
+    r = p.page_obj.rotate % 360
+    if r == 90:
+        return x1 - dev_y, dev_x + y0
+    if r == 180:
+        return x1 - dev_x, y1 - dev_y
+    if r == 270:
+        return dev_y + x0, y1 - dev_x
+    return dev_x + x0, dev_y + y0
+
+
+def _riquadro_pagina(path, i):
+    """CropBox (spazio utente) e rotazione della pagina, letti da pdfium."""
+    with PDFIUM_LOCK:
+        doc = apri(path)
+        try:
+            pg = doc[i]
+            box = tuple(float(v) for v in pg.get_cropbox())
+            rot = pg.get_rotation() % 360
+            pg.close()
+            return box, rot
+        finally:
+            doc.close()
+
+
 def leggi_scala(path, i):
     """Legge la quota "10 metri" del catasto: testo e tacche oblique sono vettoriali.
     Restituisce (Scala | None, motivo se non trovata)."""
     import pdfplumber
+    cropbox, rotazione = _riquadro_pagina(path, i)
     try:
         with PDFIUM_LOCK:
             pdf = pdfplumber.open(str(path))
@@ -214,6 +317,9 @@ def leggi_scala(path, i):
         if pos is not None:
             coppie.sort(key=lambda c: math.dist(((c[0][0] + c[1][0]) / 2, (c[0][1] + c[1][1]) / 2), pos))
         ca, cb = coppie[0]
+        # nelle coordinate pagina di pdfium (conta il CropBox, non il MediaBox)
+        ca = utente_a_pagina(*_plumber_a_utente(p, *ca), cropbox, rotazione)
+        cb = utente_a_pagina(*_plumber_a_utente(p, *cb), cropbox, rotazione)
         if ca[1] > cb[1] or (ca[1] == cb[1] and ca[0] > cb[0]):
             ca, cb = cb, ca
         return Scala(ca[0], ca[1], cb[0], cb[1], metri, 'pdf'), ''
