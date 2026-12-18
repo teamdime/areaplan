@@ -11,6 +11,7 @@ jobs:
     env:
       QT_QPA_PLATFORM: offscreen
       PYTHONUTF8: "1"
+      VERSIONE_PYINSTALLER: "6.22.3"
     steps:
       - uses: actions/checkout@v4
 
@@ -22,13 +23,55 @@ jobs:
       - name: Installa le dipendenze
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt pyinstaller pytest
+          pip install -r requirements.txt pytest
+
+      # Il lanciatore (bootloader) di PyInstaller viene compilato qui dal codice sorgente invece di
+      # usare quello già pronto: quello già pronto è condiviso da molti programmi, anche malevoli,
+      # e gli antivirus lo segnalano più spesso.
+      - name: Installa PyInstaller compilando il lanciatore dal sorgente
+        env:
+          PYINSTALLER_COMPILE_BOOTLOADER: "1"
+        run: pip install --no-binary pyinstaller --no-cache-dir "pyinstaller==${{ env.VERSIONE_PYINSTALLER }}"
+
+      - name: Verifica che il lanciatore sia quello compilato qui
+        shell: pwsh
+        run: |
+          $pi = python -c "import PyInstaller, os; print(os.path.dirname(PyInstaller.__file__))"
+          $mio = Join-Path $pi 'bootloader\Windows-64bit-intel\runw.exe'
+          pip download "pyinstaller==${{ env.VERSIONE_PYINSTALLER }}" --no-deps --only-binary=:all: -d ruota | Out-Null
+          $whl = (Get-ChildItem ruota\*.whl | Select-Object -First 1).FullName
+          Expand-Archive $whl -DestinationPath ruota_x -Force
+          $pronto = 'ruota_x\PyInstaller\bootloader\Windows-64bit-intel\runw.exe'
+          $h1 = (Get-FileHash $mio).Hash
+          $h2 = (Get-FileHash $pronto).Hash
+          "Lanciatore compilato qui: $h1"
+          "Lanciatore già pronto:    $h2"
+          if ($h1 -eq $h2) { throw "Il lanciatore è quello già pronto: la compilazione dal sorgente non è avvenuta" }
+          "OK: il lanciatore è stato compilato dal sorgente"
+          exit 0
 
       - name: Test (motore, progetto, esportazione, interfaccia offscreen)
         run: python -m pytest -q
 
       - name: Compila AreaPlan.exe
         run: pyinstaller --noconfirm AreaPlan.spec
+
+      - name: Controllo antivirus con Microsoft Defender
+        shell: pwsh
+        run: |
+          $mp = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
+          if (-not (Test-Path $mp)) { "::warning::Microsoft Defender non è presente su questa macchina"; exit 0 }
+          & $mp -SignatureUpdate | Out-Host
+          try {
+            Get-MpComputerStatus | Select-Object AMServiceEnabled, AntivirusEnabled, AntivirusSignatureVersion, AntivirusSignatureLastUpdated | Format-List | Out-Host
+          } catch { "Stato di Defender non disponibile" }
+          $f = (Resolve-Path dist\AreaPlan.exe).Path
+          & $mp -Scan -ScanType 3 -File $f -DisableRemediation | Out-Host
+          $c = $LASTEXITCODE
+          if ($c -eq 2) { throw "Microsoft Defender ha segnalato AreaPlan.exe come minaccia" }
+          elseif ($c -ne 0) { "::warning::Analisi di Defender non riuscita (codice $c): il risultato non è verificato" }
+          else { "Microsoft Defender: nessuna minaccia trovata in AreaPlan.exe" }
+          exit 0
 
       - name: Istruzioni in PDF (una pagina, già pronte in risorse/)
         shell: pwsh
