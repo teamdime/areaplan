@@ -15,6 +15,7 @@ from motore import esporta as X, pdf as P
 from motore.progetto import CONFERMATA
 from . import registro
 from .canvas import pil_a_pixmap
+from . import stile as S
 from .stile import icona_stato, icona_colore
 from .testi import formato_m2
 from motore.formati import plurale
@@ -23,32 +24,45 @@ from motore.formati import plurale
 class FinestraEsporta(QDialog):
     def __init__(self, progetto, impostazioni, parent=None):
         super().__init__(parent)
-        self.setWindowTitle('Esporta i risultati')
-        self.resize(1250, 800)
+        self.setWindowTitle('Esporta le misure')
+        schermo = self.screen().availableGeometry() if self.screen() else None
+        self.resize(min(1250, schermo.width() - 40) if schermo else 1250,
+                    min(860, schermo.height() - 60) if schermo else 860)
         self.p, self.imp = progetto, impostazioni
         self.creati = []
         pref = dict(impostazioni.export or {})
         lay = QVBoxLayout(self)
+        lay.setContentsMargins(24, 20, 24, 18)
+        lay.setSpacing(14)
+        t = QLabel('Esporta le misure')
+        t.setObjectName('titolo_grande')
+        st = QLabel('I file vanno in una cartella a parte: i PDF originali restano come sono.')
+        st.setObjectName('sottotitolo')
+        lay.addWidget(t)
+        lay.addWidget(st)
         split = QSplitter(Qt.Horizontal)
+        split.setChildrenCollapsible(False)
         lay.addWidget(split, 1)
 
         # ---------------- sinistra: scelte
         sx = QWidget()
         sl = QVBoxLayout(sx)
-        sl.setContentsMargins(0, 0, 0, 0)
-        g1 = QGroupBox('1. Quali planimetrie')
+        sl.setContentsMargins(0, 0, 6, 0)
+        sl.setSpacing(14)
+        g1 = QGroupBox('1 · QUALI PLANIMETRIE')
         g1l = QVBoxLayout(g1)
         self.lista = QListWidget()
         for pl in progetto.planimetrie:
             if not pl.elaborata:
                 continue
             n = len(pl.zone)
-            it = QListWidgetItem(icona_stato(pl.stato), f'{pl.nome}  –  {pl.stato}, {n} zone')
+            it = QListWidgetItem(icona_stato(pl.stato), f'{pl.nome}  ·  {pl.stato}, {plurale(n, "zona", "zone")}')
             it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
             it.setCheckState(Qt.Checked if n else Qt.Unchecked)
             it.setData(Qt.UserRole, pl.chiave)
             self.lista.addItem(it)
         self.lista.itemChanged.connect(self.aggiorna_dopo)
+        self.lista.setMinimumHeight(150)
         g1l.addWidget(self.lista)
         bl = QHBoxLayout()
         for testo, crit in (('Tutte con zone', lambda pl: bool(pl.zone)),
@@ -60,12 +74,17 @@ class FinestraEsporta(QDialog):
         g1l.addLayout(bl)
         sl.addWidget(g1, 1)
 
-        g2 = QGroupBox('2. Formati')
+        g2 = QGroupBox('2 · FORMATI')
         g2l = QVBoxLayout(g2)
-        self.c_excel = QCheckBox('Excel (.xlsx): dettaglio delle zone e totali per colore')
-        self.c_csv = QCheckBox('CSV (;) come quelli delle misure precedenti')
-        self.c_pdf = QCheckBox('PDF colorato (zone modificabili, con i m²)')
-        self.c_riep = QCheckBox('    aggiungi al PDF una pagina di riepilogo')
+        g2l.setSpacing(8)
+        self.c_excel = QCheckBox('Excel  —  dettaglio delle zone e totali per colore')
+        self.c_csv = QCheckBox('CSV  —  come le misure precedenti (separatore ;)')
+        self.c_pdf = QCheckBox('PDF colorato  —  zone modificabili, con i m²')
+        self.c_riep = QCheckBox('aggiungi al PDF una pagina di riepilogo')
+        for c in (self.c_excel, self.c_pdf, self.c_csv):
+            c.setObjectName('formato')
+        self.c_riep.setContentsMargins(28, 0, 0, 0)
+        self.c_riep.setStyleSheet('margin-left: 28px;')
         for c, k, d in ((self.c_excel, 'excel', True), (self.c_csv, 'csv', True), (self.c_pdf, 'pdf', True),
                         (self.c_riep, 'riepilogo_pdf', True)):
             c.setChecked(pref.get(k, d))
@@ -74,7 +93,7 @@ class FinestraEsporta(QDialog):
         self.c_pdf.toggled.connect(self.c_riep.setEnabled)
         sl.addWidget(g2)
 
-        g3 = QGroupBox('3. File')
+        g3 = QGroupBox('3 · FILE')
         g3l = QGridLayout(g3)
         self.r_uno = QRadioButton('Un file per ogni PDF (es. nome_MISURATA.pdf)')
         self.r_unico = QRadioButton('Un file unico con tutto, chiamato:')
@@ -90,7 +109,7 @@ class FinestraEsporta(QDialog):
         g3l.addWidget(self.e_nome, 1, 1)
         sl.addWidget(g3)
 
-        g4 = QGroupBox('4. Cartella dove salvare')
+        g4 = QGroupBox('4 · CARTELLA DOVE SALVARE')
         g4l = QHBoxLayout(g4)
         cart = pref.get('cartella') or str(progetto.cartella / 'Misure AreaPlan')
         self.e_cart = QLineEdit(cart)
@@ -100,17 +119,26 @@ class FinestraEsporta(QDialog):
         g4l.addWidget(self.e_cart, 1)
         g4l.addWidget(b)
         sl.addWidget(g4)
-        split.addWidget(sx)
+        sx.setObjectName('trasparente')
+        scorri = QScrollArea()
+        scorri.setObjectName('trasparente')
+        scorri.setWidget(sx)
+        scorri.setWidgetResizable(True)
+        scorri.setFrameShape(QScrollArea.NoFrame)
+        scorri.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scorri.setMinimumWidth(470)
+        split.addWidget(scorri)
 
         # ---------------- destra: anteprima
         dx = QWidget()
         dl = QVBoxLayout(dx)
-        dl.setContentsMargins(0, 0, 0, 0)
+        dl.setContentsMargins(6, 0, 0, 0)
+        dl.setSpacing(14)
         self.avviso = QLabel()
         self.avviso.setWordWrap(True)
-        self.avviso.setStyleSheet('background:#fff1e0; border:1px solid #e0a050; border-radius:5px; padding:8px;')
+        self.avviso.setObjectName('avviso')
         dl.addWidget(self.avviso)
-        ga = QGroupBox('Anteprima')
+        ga = QGroupBox('ANTEPRIMA')
         gal = QVBoxLayout(ga)
         self.l_file = QLabel()
         self.l_file.setWordWrap(True)
@@ -119,12 +147,20 @@ class FinestraEsporta(QDialog):
         self.tab = QTableWidget(0, 2)
         self.tab.setHorizontalHeaderLabels(['Colore', 'Superficie'])
         self.tab.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.tab.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self.tab.horizontalHeaderItem(1).setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.tab.verticalHeader().setVisible(False)
+        self.tab.setShowGrid(False)
+        self.tab.setFocusPolicy(Qt.NoFocus)
+        self.tab.setSelectionMode(QTableWidget.NoSelection)
+        self.tab.verticalHeader().setDefaultSectionSize(34)
         self.tab.setMaximumHeight(240)
         gal.addWidget(self.tab)
         self.img = QLabel('…')
         self.img.setAlignment(Qt.AlignCenter)
+        self.img.setStyleSheet(f'background: #FAFBFC;')
         scroll = QScrollArea()
+        scroll.setStyleSheet('QScrollArea { border: 1px solid #E3E6EB; border-radius: 10px; background: #FAFBFC; }')
         scroll.setWidget(self.img)
         scroll.setWidgetResizable(True)
         gal.addWidget(scroll, 1)
@@ -135,9 +171,13 @@ class FinestraEsporta(QDialog):
         bb = QHBoxLayout()
         bb.addStretch(1)
         b_ann = QPushButton('Chiudi')
+        b_ann.setMinimumWidth(120)
         b_ann.clicked.connect(self.reject)
         self.b_ok = QPushButton('Esporta')
         self.b_ok.setObjectName('primario')
+        self.b_ok.setMinimumWidth(200)
+        self.b_ok.setMinimumHeight(46)
+        self.b_ok.setIcon(S.icona('scarica', '#FFFFFF', colore_spento='#FFFFFF'))
         self.b_ok.clicked.connect(self.esporta)
         bb.addWidget(b_ann)
         bb.addWidget(self.b_ok)
@@ -208,6 +248,7 @@ class FinestraEsporta(QDialog):
                                               for _, f, _ in piano[:12])
                                 + ('<br>…' if len(piano) > 12 else ''))
         self.b_ok.setEnabled(bool(piano))
+        self.b_ok.setText(f'  Esporta {plurale(len(piano), "file", "file")}' if piano else '  Esporta')
         # totali per colore
         rr = X.righe(pls, self.imp)
         col = X.ordine_colori(self.imp, rr)

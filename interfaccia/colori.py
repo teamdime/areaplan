@@ -15,16 +15,25 @@ class FinestraColori(QDialog):
         """zone_per_colore: {id colore: numero di zone che lo usano nel progetto}."""
         super().__init__(parent)
         self.setWindowTitle('Elenco colori')
-        self.resize(520, 480)
+        self.resize(560, 560)
         self.imp = impostazioni
         self.usati = zone_per_colore
         self.colori = [type(c)(c.id, c.nome, c.hex) for c in impostazioni.colori]
         lay = QVBoxLayout(self)
+        lay.setContentsMargins(24, 20, 24, 18)
+        lay.setSpacing(12)
+        tit = QLabel('Elenco colori')
+        tit.setObjectName('titolo')
+        lay.addWidget(tit)
         l = QLabel('Ogni colore indica una destinazione. Doppio clic sul nome per cambiarlo, '
                    'clic sul riquadro colorato per cambiare il colore.')
         l.setWordWrap(True)
+        l.setObjectName('sottotitolo')
         lay.addWidget(l)
         self.t = QTableWidget(0, 2)
+        self.t.verticalHeader().setVisible(False)
+        self.t.verticalHeader().setDefaultSectionSize(38)
+        self.t.setShowGrid(False)
         self.t.setHorizontalHeaderLabels(['Colore', 'Nome'])
         self.t.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
         self.t.setSelectionBehavior(QAbstractItemView.SelectRows)

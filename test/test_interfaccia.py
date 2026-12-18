@@ -163,3 +163,29 @@ def test_flusso_completo(finestra, tmp_path):
     pl = w2.progetto.trova('casa.pdf#0')
     assert pl.stato == CONFERMATA and len(pl.zone) == zone
     w2.close()
+
+
+def test_tema_chiaro_anche_con_windows_scuro(finestra):
+    """Con il tema scuro di Windows i pulsanti restavano bianchi con il testo bianco."""
+    from PySide6.QtGui import QPalette, QColor
+    from PySide6.QtWidgets import QApplication, QPushButton
+    from interfaccia import stile as ST
+    app = QApplication.instance()
+    app.styleHints().setColorScheme(Qt.ColorScheme.Dark)
+    scuro = QPalette()
+    for ruolo in (QPalette.Window, QPalette.Base, QPalette.Button):
+        scuro.setColor(ruolo, QColor('#202020'))
+    for ruolo in (QPalette.WindowText, QPalette.Text, QPalette.ButtonText):
+        scuro.setColor(ruolo, QColor('#ffffff'))
+    app.setPalette(scuro)
+    ST.applica_tema(app)
+    pal = app.palette()
+    assert pal.color(QPalette.ButtonText).lightness() < 80
+    assert pal.color(QPalette.Window).lightness() > 200
+    assert pal.color(QPalette.Base).lightness() > 240
+    # un pulsante disegnato davvero: il testo deve essere scuro sul fondo chiaro
+    b = QPushButton('Seleziona tutto')
+    b.resize(220, 44)
+    img = b.grab().toImage()
+    luce = sorted(img.pixelColor(x, y).lightness() for x in range(10, 210) for y in range(8, 36))
+    assert luce[-1] > 230 and luce[0] < 90, (luce[0], luce[-1])

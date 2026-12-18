@@ -3,27 +3,29 @@ from __future__ import annotations
 
 import math
 
-from PySide6.QtCore import Qt, Signal, QPointF, QTimer, QRectF
+from PySide6.QtCore import Qt, Signal, QPointF, QTimer, QRectF, QEvent
 from PySide6.QtGui import QColor, QKeySequence, QShortcut, QBrush
 from PySide6.QtWidgets import (QWidget, QHBoxLayout, QVBoxLayout, QPushButton, QLabel, QListWidget,
                                QListWidgetItem, QSplitter, QFrame, QDoubleSpinBox, QInputDialog,
-                               QMessageBox, QGroupBox, QGridLayout, QButtonGroup, QSizePolicy,
-                               QToolButton, QComboBox, QScrollArea)
+                               QMessageBox, QScrollArea, QProgressBar, QGraphicsDropShadowEffect,
+                               QGraphicsView)
 
 from motore import geometria as G, pdf as P
 from motore.progetto import Zona, PRONTA, DA_CONTROLLARE, CONFERMATA, ERRORE
 from .canvas import Vista, pil_a_pixmap
-from .stile import COLORI_STATO, icona_stato, icona_colore
+from . import stile as S
+from .stile import COLORI_STATO
+from .elementi import (DelegatoPlanimetria, DelegatoColore, separatore, R_NOME, R_STATO, R_DETTAGLIO,
+                       R_HEX, R_M2, R_ATTIVO)
 from .testi import formato_m2
 from motore.formati import plurale
 
 MODO_ASSEGNA, MODO_TRACCIA, MODO_DIVIDI, MODO_SCALA = 'assegna', 'traccia', 'dividi', 'scala'
 
 AIUTI = {
-    MODO_ASSEGNA: 'Clic su una stanza tratteggiata: diventa una zona del colore scelto. '
-                  'Clic su una zona per selezionarla (Ctrl+clic per sceglierne più d\'una), '
-                  'poi trascina i punti blu; doppio clic su un lato aggiunge un punto, tasto destro su un punto lo toglie. '
-                  'Rotellina = zoom, tasto centrale = spostare.',
+    MODO_ASSEGNA: 'Clic su una stanza tratteggiata per colorarla · clic su una zona per selezionarla '
+                  '(Ctrl+clic: più zone) e trascinarne i punti blu · doppio clic su un lato: nuovo punto · '
+                  'tasto destro su un punto: toglilo · rotellina: zoom · tasto centrale: sposta il foglio',
     MODO_TRACCIA: 'Traccia a mano: clic sui vertici; per chiudere doppio clic, Invio o clic sul primo punto. '
                   'Backspace toglie l\'ultimo punto, Esc annulla.',
     MODO_DIVIDI: 'Dividi: traccia una linea che attraversa la zona selezionata '
@@ -55,109 +57,190 @@ class PaginaRevisione(QWidget):
 
     # =============================================================== layout
     def _costruisci(self):
+        self.setObjectName('pagina')
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(6, 6, 6, 6)
+        lay.setContentsMargins(16, 16, 16, 16)
         split = QSplitter(Qt.Horizontal)
+        split.setChildrenCollapsible(False)
         lay.addWidget(split)
 
-        # ---- elenco planimetrie
-        sx = QWidget()
+        # ---- sinistra: elenco delle planimetrie
+        sx = QFrame()
+        sx.setObjectName('scheda')
+        sx.setMinimumWidth(250)
         sxl = QVBoxLayout(sx)
-        sxl.setContentsMargins(0, 0, 0, 0)
-        b_cart = QPushButton('← Cartella e selezione')
-        b_cart.clicked.connect(self.torna_scelta)
-        sxl.addWidget(b_cart)
+        sxl.setContentsMargins(0, 14, 0, 8)
+        sxl.setSpacing(8)
+        t = QLabel('PLANIMETRIE')
+        t.setObjectName('sezione')
+        t.setContentsMargins(16, 0, 16, 0)
+        sxl.addWidget(t)
+        self.l_riepilogo = QLabel()
+        self.l_riepilogo.setContentsMargins(16, 0, 16, 0)
+        sxl.addWidget(self.l_riepilogo)
+        self.barra_conf = QProgressBar()
+        self.barra_conf.setObjectName('avanzamento')
+        self.barra_conf.setTextVisible(False)
+        cont = QHBoxLayout()
+        cont.setContentsMargins(16, 0, 16, 6)
+        cont.addWidget(self.barra_conf)
+        sxl.addLayout(cont)
+        linea = QFrame()
+        linea.setFixedHeight(1)
+        linea.setStyleSheet(f'background: {S.LINEA};')
+        sxl.addWidget(linea)
         self.elenco = QListWidget()
+        self.elenco.setObjectName('piatto')
+        self.elenco.setItemDelegate(DelegatoPlanimetria(self.elenco))
+        self.elenco.setMouseTracking(True)
+        self.elenco.setContentsMargins(6, 0, 6, 0)
+        self.elenco.setVerticalScrollMode(QListWidget.ScrollPerPixel)
         self.elenco.currentRowChanged.connect(self._riga_cambiata)
         sxl.addWidget(self.elenco, 1)
-        self.l_riepilogo = QLabel()
-        sxl.addWidget(self.l_riepilogo)
-        b_esp = QPushButton('Esporta…')
-        b_esp.setObjectName('primario')
-        b_esp.clicked.connect(self.esporta)
-        sxl.addWidget(b_esp)
         split.addWidget(sx)
 
-        # ---- centro: barra + vista
+        # ---- centro: intestazione, stato, disegno, aiuto
         cen = QWidget()
+        cen.setObjectName('trasparente')
         cl = QVBoxLayout(cen)
-        cl.setContentsMargins(0, 0, 0, 0)
+        cl.setContentsMargins(4, 0, 4, 0)
+        cl.setSpacing(12)
         barra = QHBoxLayout()
-        self.b_prec = QPushButton('◀  Precedente')
-        self.b_succ = QPushButton('Successiva  ▶')
-        self.b_prec.setToolTip('Freccia sinistra')
-        self.b_succ.setToolTip('Freccia destra')
+        barra.setSpacing(12)
+        self.b_prec = QPushButton()
+        self.b_prec.setObjectName('icona')
+        self.b_prec.setIcon(S.icona('sinistra'))
+        self.b_prec.setToolTip('Planimetria precedente (freccia sinistra)')
+        self.b_succ = QPushButton('Successiva ')
+        self.b_succ.setIcon(S.icona('destra'))
+        self.b_succ.setLayoutDirection(Qt.RightToLeft)
+        self.b_succ.setToolTip('Planimetria successiva (freccia destra)')
         self.b_prec.clicked.connect(lambda: self.vai(-1))
         self.b_succ.clicked.connect(lambda: self.vai(+1))
+        titoli = QVBoxLayout()
+        titoli.setSpacing(0)
         self.l_nome = QLabel()
         self.l_nome.setObjectName('titolo')
         self.l_nome.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        self.b_zoom_dis = QPushButton('Inquadra l\'edificio')
-        self.b_zoom_dis.clicked.connect(self.inquadra)
-        self.b_zoom_pag = QPushButton('Pagina intera')
-        self.b_zoom_pag.clicked.connect(lambda: self.vista.adatta())
+        self.l_sotto = QLabel()
+        self.l_sotto.setObjectName('sottotitolo')
+        titoli.addWidget(self.l_nome)
+        titoli.addWidget(self.l_sotto)
         barra.addWidget(self.b_prec)
-        barra.addWidget(self.l_nome, 1)
-        barra.addWidget(self.b_zoom_dis)
-        barra.addWidget(self.b_zoom_pag)
+        barra.addLayout(titoli, 1)
         barra.addWidget(self.b_succ)
         cl.addLayout(barra)
-        riga_stato = QHBoxLayout()
+
+        self.riquadro = QFrame()
+        self.riquadro.setObjectName('riquadro_stato')
+        rl = QHBoxLayout(self.riquadro)
+        rl.setContentsMargins(16, 10, 10, 10)
+        rl.setSpacing(12)
+        self.ic_stato = QLabel()
+        self.ic_stato.setFixedSize(24, 24)
         self.l_stato = QLabel()
         self.l_stato.setObjectName('stato')
         self.l_stato.setWordWrap(True)
-        self.b_conferma = QPushButton('✓  Conferma planimetria')
+        self.b_conferma = QPushButton('  Conferma planimetria')
         self.b_conferma.setObjectName('conferma')
         self.b_conferma.setCheckable(True)
+        self.b_conferma.setMinimumWidth(230)
         self.b_conferma.clicked.connect(self._conferma)
-        riga_stato.addWidget(self.l_stato, 1)
-        riga_stato.addWidget(self.b_conferma)
-        cl.addLayout(riga_stato)
+        rl.addWidget(self.ic_stato, 0, Qt.AlignVCenter)
+        rl.addWidget(self.l_stato, 1)
+        rl.addWidget(self.b_conferma)
+        cl.addWidget(self.riquadro)
+
+        carta = QFrame()
+        carta.setObjectName('scheda')
+        kl = QVBoxLayout(carta)
+        kl.setContentsMargins(1, 1, 1, 1)
         self.vista = Vista()
-        cl.addWidget(self.vista, 1)
+        self.vista.setStyleSheet('border: none; border-radius: 13px;')
+        kl.addWidget(self.vista)
+        cl.addWidget(carta, 1)
+        self._strumenti_sul_disegno()
+
+        aiuto = QFrame()
+        aiuto.setObjectName('barra_aiuto')
+        al = QHBoxLayout(aiuto)
+        al.setContentsMargins(14, 8, 14, 8)
+        al.setSpacing(16)
         self.l_aiuto = QLabel()
         self.l_aiuto.setObjectName('aiuto')
         self.l_aiuto.setWordWrap(True)
-        cl.addWidget(self.l_aiuto)
+        al.addWidget(self.l_aiuto, 1)
+        self.l_selezione = QLabel()
+        self.l_selezione.setObjectName('aiuto')
+        self.l_selezione.setStyleSheet(f'color: {S.BLU}; font-weight: 600;')
+        self.l_selezione.setWordWrap(True)
+        self.l_selezione.setMaximumWidth(330)
+        al.addWidget(self.l_selezione)
+        cl.addWidget(aiuto)
         split.addWidget(cen)
 
-        # ---- destra: strumenti, colori, totali
+        # ---- destra: scala, colori e superfici (scorre se lo schermo è basso)
         dx = QWidget()
+        dx.setObjectName('trasparente')
         dl = QVBoxLayout(dx)
-        dl.setContentsMargins(0, 0, 0, 0)
+        dl.setContentsMargins(0, 0, 4, 0)
+        dl.setSpacing(16)
 
-        g_scala = QGroupBox('Scala')
-        gl = QGridLayout(g_scala)
+        g_scala = QFrame()
+        g_scala.setObjectName('scheda')
+        gl = QVBoxLayout(g_scala)
+        gl.setContentsMargins(16, 14, 16, 16)
+        gl.setSpacing(8)
+        t = QLabel('SCALA')
+        t.setObjectName('sezione')
+        gl.addWidget(t)
+        riga = QHBoxLayout()
+        riga.setSpacing(10)
+        self.l_rapporto = QLabel()
+        self.l_rapporto.setObjectName('numero')
+        self.l_fonte = QLabel()
+        self.l_fonte.setObjectName('sottotitolo')
+        riga.addWidget(self.l_rapporto)
+        riga.addWidget(self.l_fonte, 1, Qt.AlignBottom)
+        gl.addLayout(riga)
         self.l_scala = QLabel()
+        self.l_scala.setObjectName('nota')
         self.l_scala.setWordWrap(True)
-        gl.addWidget(self.l_scala, 0, 0, 1, 2)
-        gl.addWidget(QLabel('Distanza fra i due punti:'), 1, 0)
+        gl.addWidget(self.l_scala)
+        dist = QHBoxLayout()
+        dl_ = QLabel('Distanza fra i due punti')
+        dl_.setObjectName('nota')
         self.s_metri = QDoubleSpinBox()
         self.s_metri.setRange(0.1, 1000)
         self.s_metri.setDecimals(2)
         self.s_metri.setSuffix(' m')
         self.s_metri.setValue(10)
+        self.s_metri.setMinimumWidth(110)
+        self.s_metri.setAlignment(Qt.AlignRight)
         self.s_metri.editingFinished.connect(self._metri_cambiati)
-        gl.addWidget(self.s_metri, 1, 1)
+        dist.addWidget(dl_, 1)
+        dist.addWidget(self.s_metri)
+        gl.addLayout(dist)
         self.b_scala = QPushButton('Imposta la scala con due clic')
         self.b_scala.setCheckable(True)
         self.b_scala.clicked.connect(lambda c: self.imposta_modo(MODO_SCALA if c else MODO_ASSEGNA))
-        gl.addWidget(self.b_scala, 2, 0, 1, 2)
+        gl.addWidget(self.b_scala)
         dl.addWidget(g_scala)
 
         self.pannello_zone = QWidget()
+        self.pannello_zone.setObjectName('trasparente')
         self.pannello_zone_layout = QVBoxLayout(self.pannello_zone)
         self.pannello_zone_layout.setContentsMargins(0, 0, 0, 0)
         dl.addWidget(self.pannello_zone, 1)
-        # su uno schermo basso il pannello di destra scorre invece di schiacciarsi
         scorri = QScrollArea()
+        scorri.setObjectName('trasparente')
         scorri.setWidget(dx)
         scorri.setWidgetResizable(True)
         scorri.setFrameShape(QFrame.NoFrame)
         scorri.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        scorri.setMinimumWidth(360)
+        scorri.setMinimumWidth(340)
         split.addWidget(scorri)
-        split.setSizes([240, 880, 360])
+        split.setSizes([280, 860, 360])
         split.setStretchFactor(1, 1)
 
         self.vista.clic_scena.connect(self._clic)
@@ -172,57 +255,133 @@ class PaginaRevisione(QWidget):
         self._costruisci_zone()
         self.imposta_modo(MODO_ASSEGNA)
 
-    def _costruisci_zone(self):
-        lay = self.pannello_zone_layout
-        g_col = QGroupBox('Colori e superfici di questa planimetria')
-        cl = QVBoxLayout(g_col)
-        self.l_colori_aiuto = QLabel('Scegli un colore, poi clicca le stanze.')
-        self.l_colori_aiuto.setWordWrap(True)
-        cl.addWidget(self.l_colori_aiuto)
-        self.lista_colori = QListWidget()
-        self.lista_colori.setMinimumHeight(170)
-        self.lista_colori.itemClicked.connect(self._colore_cliccato)
-        cl.addWidget(self.lista_colori, 1)
-        self.l_totale = QLabel()
-        self.l_totale.setObjectName('totale')
-        cl.addWidget(self.l_totale)
-        b_col = QPushButton('Modifica elenco colori…')
-        b_col.clicked.connect(self.gestisci_colori)
-        cl.addWidget(b_col)
-        lay.addWidget(g_col, 1)
-
-        g_str = QGroupBox('Zone')
-        gl = QGridLayout(g_str)
+    def _strumenti_sul_disegno(self):
+        """Barra degli strumenti in alto sul disegno e comandi dello zoom in basso a destra."""
+        self.galleggiante = QFrame(self.vista)
+        self.galleggiante.setObjectName('galleggiante')
+        gl = QHBoxLayout(self.galleggiante)
+        gl.setContentsMargins(6, 6, 6, 6)
+        gl.setSpacing(4)
         self.b_assegna = QPushButton('Clic sulle stanze')
         self.b_traccia = QPushButton('Traccia a mano')
-        self.b_dividi = QPushButton('Dividi zona')
+        self.b_dividi = QPushButton('Dividi')
+        self.b_dividi.setToolTip('Dividi una zona con una linea di taglio')
         for b, m in ((self.b_assegna, MODO_ASSEGNA), (self.b_traccia, MODO_TRACCIA), (self.b_dividi, MODO_DIVIDI)):
             b.setCheckable(True)
             b.clicked.connect(lambda c, m=m: self.imposta_modo(m))
-        self.b_unisci = QPushButton('Unisci zone')
-        self.b_unisci.setToolTip('Unisce le zone selezionate (o, se nessuna è selezionata, tutte le zone vicine '
-                                 'del colore scelto) comprendendo i muri interni')
+        self.b_unisci = QPushButton('Unisci')
         self.b_unisci.clicked.connect(self.unisci)
-        self.b_cancella = QPushButton('Cancella zona')
-        self.b_cancella.setToolTip('Tasto Canc')
+        self.b_cancella = QPushButton('Cancella')
+        self.b_cancella.setToolTip('Cancella la zona selezionata (tasto Canc)')
         self.b_cancella.clicked.connect(self.cancella)
-        self.b_annulla = QPushButton('↶ Annulla')
-        self.b_annulla.setToolTip('Ctrl+Z')
+        self.b_annulla = QPushButton()
+        self.b_annulla.setObjectName('icona')
+        self.b_annulla.setIcon(S.icona('annulla'))
+        self.b_annulla.setToolTip('Annulla (Ctrl+Z)')
         self.b_annulla.clicked.connect(self.annulla)
-        self.b_ripeti = QPushButton('↷ Ripeti')
-        self.b_ripeti.setToolTip('Ctrl+Y')
+        self.b_ripeti = QPushButton()
+        self.b_ripeti.setObjectName('icona')
+        self.b_ripeti.setIcon(S.icona('ripeti'))
+        self.b_ripeti.setToolTip('Ripeti (Ctrl+Y)')
         self.b_ripeti.clicked.connect(self.ripeti)
-        gl.addWidget(self.b_assegna, 0, 0)
-        gl.addWidget(self.b_traccia, 0, 1)
-        gl.addWidget(self.b_dividi, 1, 0)
-        gl.addWidget(self.b_unisci, 1, 1)
-        gl.addWidget(self.b_cancella, 2, 0, 1, 2)
-        gl.addWidget(self.b_annulla, 3, 0)
-        gl.addWidget(self.b_ripeti, 3, 1)
-        self.l_selezione = QLabel()
-        self.l_selezione.setWordWrap(True)
-        gl.addWidget(self.l_selezione, 4, 0, 1, 2)
-        lay.addWidget(g_str)
+        for b in (self.b_assegna, self.b_traccia, self.b_dividi, self.b_unisci, self.b_cancella):
+            gl.addWidget(b)
+        gl.addWidget(separatore())
+        gl.addWidget(self.b_annulla)
+        gl.addWidget(self.b_ripeti)
+        ombra = QGraphicsDropShadowEffect(self.galleggiante)
+        ombra.setBlurRadius(18)
+        ombra.setOffset(0, 3)
+        ombra.setColor(QColor(20, 30, 50, 40))
+        self.galleggiante.setGraphicsEffect(ombra)
+
+        self.zoom = QFrame(self.vista)
+        self.zoom.setObjectName('galleggiante')
+        zl = QVBoxLayout(self.zoom)
+        zl.setContentsMargins(4, 4, 4, 4)
+        zl.setSpacing(2)
+        for nome, aiuto, f in (('piu', 'Ingrandisci (rotellina)', lambda: self._zoom(1.25)),
+                               ('meno', 'Riduci (rotellina)', lambda: self._zoom(0.8)),
+                               ('inquadra', "Inquadra l'edificio", self.inquadra),
+                               ('pagina', 'Pagina intera', lambda: self.vista.adatta())):
+            b = QPushButton()
+            b.setObjectName('icona')
+            b.setIcon(S.icona(nome))
+            b.setToolTip(aiuto)
+            b.clicked.connect(f)
+            zl.addWidget(b)
+        self.vista.installEventFilter(self)
+        self.vista.viewport().installEventFilter(self)
+
+    def eventFilter(self, ogg, ev):
+        if ev.type() in (QEvent.Resize, QEvent.Show) and (ogg is self.vista or ogg is self.vista.viewport()):
+            QTimer.singleShot(0, self._posiziona_galleggianti)
+        return super().eventFilter(ogg, ev)
+
+    def _posiziona_galleggianti(self):
+        v = self.vista.viewport().geometry()
+        g = self.galleggiante
+        g.resize(g.sizeHint())
+        g.move(v.x() + max(8, (v.width() - g.width()) // 2), v.y() + 14)
+        z = self.zoom
+        z.resize(z.sizeHint())
+        z.move(v.right() - z.width() - 14, v.bottom() - z.height() - 14)
+        g.raise_()
+        z.raise_()
+
+    def _zoom(self, f):
+        s = self.vista.scala_vista() * f
+        if 0.05 < s < 60:
+            self.vista.setTransformationAnchor(QGraphicsView.AnchorViewCenter)
+            self.vista.scale(f, f)
+            self.vista.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
+            self.vista.aggiorna_etichette()
+
+    def _costruisci_zone(self):
+        lay = self.pannello_zone_layout
+        g_col = QFrame()
+        g_col.setObjectName('scheda')
+        cl = QVBoxLayout(g_col)
+        cl.setContentsMargins(14, 14, 14, 14)
+        cl.setSpacing(6)
+        testa = QHBoxLayout()
+        t = QLabel('COLORI E SUPERFICI')
+        t.setObjectName('sezione')
+        testa.addWidget(t, 1)
+        b_col = QPushButton('Modifica…')
+        b_col.setObjectName('collegamento')
+        b_col.setCursor(Qt.PointingHandCursor)
+        b_col.setToolTip('Cambia nomi e colori dell\'elenco')
+        b_col.clicked.connect(self.gestisci_colori)
+        testa.addWidget(b_col)
+        cl.addLayout(testa)
+        self.l_colori_aiuto = QLabel('Scegli un colore, poi clicca le stanze.')
+        self.l_colori_aiuto.setObjectName('nota')
+        self.l_colori_aiuto.setWordWrap(True)
+        cl.addWidget(self.l_colori_aiuto)
+        self.lista_colori = QListWidget()
+        self.lista_colori.setObjectName('piatto')
+        self.lista_colori.setItemDelegate(DelegatoColore(self.lista_colori))
+        self.lista_colori.setMouseTracking(True)
+        self.lista_colori.setMinimumHeight(220)
+        self.lista_colori.setVerticalScrollMode(QListWidget.ScrollPerPixel)
+        self.lista_colori.itemClicked.connect(self._colore_cliccato)
+        cl.addWidget(self.lista_colori, 1)
+        linea = QFrame()
+        linea.setFixedHeight(1)
+        linea.setStyleSheet(f'background: {S.LINEA};')
+        cl.addWidget(linea)
+        tot = QHBoxLayout()
+        lt = QLabel('Totale')
+        lt.setStyleSheet('font-weight: 600;')
+        self.l_totale = QLabel()
+        self.l_totale.setObjectName('totale')
+        self.l_totale.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.l_totale.setWordWrap(True)
+        tot.addWidget(lt)
+        tot.addWidget(self.l_totale, 1)
+        cl.addLayout(tot)
+        lay.addWidget(g_col, 1)
         self.aggiorna_colori()
 
     # =============================================================== colori
@@ -233,8 +392,10 @@ class PaginaRevisione(QWidget):
         self.lista_colori.blockSignals(True)
         self.lista_colori.clear()
         for c in self.imp.colori:
-            it = QListWidgetItem(icona_colore(c.hex, 22), c.nome)
+            it = QListWidgetItem(c.nome)
             it.setData(Qt.UserRole, c.id)
+            it.setData(R_NOME, c.nome)
+            it.setData(R_HEX, c.hex)
             self.lista_colori.addItem(it)
         self.lista_colori.blockSignals(False)
         self._segna_colore_attivo()
@@ -246,9 +407,11 @@ class PaginaRevisione(QWidget):
         self.lista_colori.blockSignals(True)
         for i in range(self.lista_colori.count()):
             it = self.lista_colori.item(i)
+            it.setData(R_ATTIVO, it.data(Qt.UserRole) == self.colore)
             if it.data(Qt.UserRole) == self.colore:
                 self.lista_colori.setCurrentItem(it)
         self.lista_colori.blockSignals(False)
+        self.lista_colori.viewport().update()
 
     def _colore_cliccato(self, it):
         cid = it.data(Qt.UserRole)
@@ -299,9 +462,10 @@ class PaginaRevisione(QWidget):
         self.elenco.blockSignals(True)
         self.elenco.clear()
         for pl in self._righe():
-            it = QListWidgetItem(icona_stato(pl.stato), pl.nome)
+            it = QListWidgetItem(pl.nome)
             it.setToolTip(pl.descrizione_stato())
             it.setData(Qt.UserRole, pl.chiave)
+            self._dati_voce(it, pl)
             self.elenco.addItem(it)
             if pl.chiave == cur:
                 self.elenco.setCurrentItem(it)
@@ -314,19 +478,32 @@ class PaginaRevisione(QWidget):
         for i in range(self.elenco.count()):
             it = self.elenco.item(i)
             if it.data(Qt.UserRole) == self.pl.chiave:
-                it.setIcon(icona_stato(self.pl.stato))
+                self._dati_voce(it, self.pl)
                 it.setToolTip(self.pl.descrizione_stato())
         self._aggiorna_riepilogo()
+
+    @staticmethod
+    def _dati_voce(it, pl):
+        n = len(pl.zone)
+        it.setData(R_NOME, pl.file)
+        it.setData(R_STATO, pl.stato)
+        it.setData(R_DETTAGLIO, (f'pag. {pl.pagina + 1} di {pl.pagine_totali} · ' if pl.pagine_totali > 1 else '')
+                   + pl.stato + (f' · {plurale(n, "zona", "zone")}' if n else ''))
 
     def _aggiorna_riepilogo(self):
         if not self.progetto:
             return
         c = self.progetto.conteggio()
-        righe = []
-        for k in ('Confermata', 'Pronta', 'Da controllare', 'Errore', 'Da elaborare'):
-            if c.get(k):
-                righe.append(f'<span style="color:{COLORI_STATO[k]}">●</span> {k}: {c[k]}')
-        self.l_riepilogo.setText('<br>'.join(righe))
+        tot = len(self.progetto.planimetrie)
+        conf = c.get('Confermata', 0)
+        altri = [f'<span style="color:{COLORI_STATO[k]}">●</span> {c[k]}'
+                 for k in ('Da controllare', 'Errore') if c.get(k)]
+        self.l_riepilogo.setText(f'{conf} di {tot} confermate'
+                                 + (f'&nbsp;&nbsp;<span style="color:{S.TESTO_2}">' + ' &nbsp;'.join(altri) + '</span>'
+                                    if altri else ''))
+        self.l_riepilogo.setToolTip(' · '.join(f'{k}: {v}' for k, v in c.items()))
+        self.barra_conf.setRange(0, max(1, tot))
+        self.barra_conf.setValue(conf)
 
     def _riga_cambiata(self, r):
         righe = self._righe()
@@ -354,7 +531,11 @@ class PaginaRevisione(QWidget):
         self.pl = pl
         self.selezione = []
         self.progetto.ultima = pl.chiave
-        self.l_nome.setText(pl.nome)
+        self.l_nome.setText(pl.file)
+        righe = self._righe()
+        pos = next((i for i, x in enumerate(righe) if x.chiave == pl.chiave), 0)
+        self.l_sotto.setText((f'pagina {pl.pagina + 1} di {pl.pagine_totali} · ' if pl.pagine_totali > 1 else '')
+                             + f'planimetria {pos + 1} di {len(righe)}')
         pm = self.pixmap(pl)
         if pm is None:
             self.vista.vuota('Impossibile mostrare questa pagina')
@@ -363,6 +544,7 @@ class PaginaRevisione(QWidget):
                                         pl.altezza or pm.height() * 72 / P.DPI)
         self.ridisegna(tutto=True)
         QTimer.singleShot(0, self.inquadra)
+        QTimer.singleShot(0, self._posiziona_galleggianti)
         self.modificato.emit()
 
     def inquadra(self):
@@ -377,7 +559,8 @@ class PaginaRevisione(QWidget):
         xs, ys = [p[0] for p in pts], [p[1] for p in pts]
         r = QRectF(min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys))
         m = max(r.width(), r.height()) * 0.06 + 10
-        self.vista.zoom_a(r.adjusted(-m, -m, m, m))
+        # spazio in alto per la barra degli strumenti che sta sopra il disegno
+        self.vista.zoom_a(r.adjusted(-m, -m - r.height() * 0.16, m, m))
 
     # =============================================================== disegno
     def coperte(self):
@@ -413,12 +596,20 @@ class PaginaRevisione(QWidget):
     def _aggiorna_stato(self):
         pl = self.pl
         stato = pl.stato or 'Da elaborare'
-        col = COLORI_STATO.get(stato, '#333')
-        self.l_stato.setText(pl.descrizione_stato())
-        self.l_stato.setStyleSheet(f'color: white; background: {col};')
+        sfondo, bordo, testo = S.RIQUADRO_STATO.get(stato, S.RIQUADRO_STATO['Da elaborare'])
+        col = COLORI_STATO.get(stato, S.TESTO)
+        self.riquadro.setStyleSheet(f'QFrame#riquadro_stato {{ background: {sfondo}; border: 1px solid {bordo}; '
+                                    f'border-radius: 12px; }} QLabel {{ background: transparent; }}')
+        motivi = '; '.join(pl.motivi) if pl.motivi else ''
+        self.l_stato.setText(f'<b style="color:{col}">{stato}</b>'
+                             + (f'<span style="color:{testo}"> — {motivi}</span>' if motivi else ''))
+        nome_ic = {'Confermata': 'spunta', 'Errore': 'errore', 'Da controllare': 'avviso'}.get(stato, 'info')
+        self.ic_stato.setPixmap(S.pixmap_svg(S.svg(nome_ic, col), 22))
         self.b_conferma.blockSignals(True)
         self.b_conferma.setChecked(pl.stato == CONFERMATA)
-        self.b_conferma.setText('↺  Riapri' if pl.stato == CONFERMATA else '✓  Conferma planimetria')
+        self.b_conferma.setText('  Riapri' if pl.stato == CONFERMATA else '  Conferma planimetria')
+        self.b_conferma.setIcon(S.icona('riapri', S.VERDE) if pl.stato == CONFERMATA
+                                else S.icona('spunta', '#FFFFFF', spessore=2.6, colore_spento=S.SPENTO))
         self.b_conferma.setToolTip('La planimetria è confermata: clic per riaprirla e modificarla'
                                    if pl.stato == CONFERMATA else 'Segna la planimetria come controllata')
         self.b_conferma.setEnabled(pl.stato != ERRORE)
@@ -430,14 +621,16 @@ class PaginaRevisione(QWidget):
     def _aggiorna_scala_testo(self):
         s = self.pl.scala if self.pl else None
         if s is None or not s.valida():
-            self.l_scala.setText('<b style="color:#c62828">Scala non impostata.</b> '
-                                 'Le superfici non si possono calcolare.')
+            self.l_rapporto.setText(f'<span style="color:{S.ROSSO}">—</span>')
+            self.l_fonte.setText('non impostata')
+            self.l_scala.setText(f'<span style="color:{S.ROSSO}">Le superfici non si possono calcolare: '
+                                 'premi «Imposta la scala con due clic».</span>')
         else:
             fonte = 'letta dal PDF' if s.fonte == 'pdf' else 'impostata a mano'
             comune = P.scala_comune(s.rapporto)
-            avviso = '' if comune else ' <b style="color:#c46a00">(insolita)</b>'
-            self.l_scala.setText(f'<b>1:{round(s.rapporto)}</b>{avviso} – {fonte}.<br>'
-                                 'Trascina i punti rossi per correggerla.')
+            self.l_rapporto.setText(f'1:{round(s.rapporto)}')
+            self.l_fonte.setText(fonte + ('' if comune else f' · <b style="color:{S.AMBRA}">insolita</b>'))
+            self.l_scala.setText('Trascina i punti rossi sulle tacche per correggerla.')
             self.s_metri.blockSignals(True)
             self.s_metri.setValue(s.metri)
             self.s_metri.blockSignals(False)
@@ -455,24 +648,29 @@ class PaginaRevisione(QWidget):
             c = self.imp.colore(it.data(Qt.UserRole))
             if c is None:
                 continue
+            it.setData(R_NOME, c.nome)
+            it.setData(R_HEX, c.hex)
+            it.setData(R_ATTIVO, c.id == self.colore)
             if n.get(c.id):
-                txt = f'{c.nome}\n   {formato_m2(tot.get(c.id, 0)) if ppm else "scala mancante"}  ({plurale(n[c.id], "zona", "zone")})'
+                it.setData(R_M2, formato_m2(tot.get(c.id, 0)) if ppm else 'scala mancante')
+                it.setData(R_DETTAGLIO, plurale(n[c.id], 'zona', 'zone'))
+                it.setText(f'{c.nome}  {it.data(R_M2)}')
             else:
-                txt = c.nome
-            it.setText(txt)
-            f = it.font()
-            f.setBold(c.id == self.colore)
-            it.setFont(f)
+                it.setData(R_M2, '')
+                it.setData(R_DETTAGLIO, '')
+                it.setText(c.nome)
+        self.lista_colori.viewport().update()
         # colori non più in elenco ma usati da zone
         orfani = [k for k in tot if self.imp.colore(k) is None]
         somma = sum(tot.values())
-        testo = f'Totale: {formato_m2(somma)}' if ppm else 'Totale: imposta la scala'
+        testo = formato_m2(somma) if ppm else '<span style="font-size:15px">imposta la scala</span>'
         if orfani:
-            testo += '<br><span style="color:#c62828">Alcune zone hanno un colore tolto dall\'elenco</span>'
+            testo += (f'<br><span style="color:{S.ROSSO}; font-size:13px; font-weight:400">'
+                      'Alcune zone hanno un colore tolto dall\'elenco</span>')
         self.l_totale.setText(testo)
         sel = [z for z in (self.pl.zone if self.pl else []) if z.id in self.selezione]
         if not sel:
-            self.l_selezione.setText('Nessuna zona selezionata.')
+            self.l_selezione.setText('')
         else:
             a = sum(z.area_m2(ppm) for z in sel) if ppm else 0
             self.l_selezione.setText(f'{plurale(len(sel), "zona selezionata", "zone selezionate")}: {formato_m2(a)}. '

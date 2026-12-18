@@ -8,7 +8,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (QApplication, QMainWindow, QStackedWidget, QFileDialog, QMessageBox,
                                QDialog, QVBoxLayout, QLabel, QProgressBar, QPushButton, QListWidget,
-                               QHBoxLayout)
+                               QHBoxLayout, QFrame, QWidget, QButtonGroup)
 
 from motore import pdf as P
 from motore.progetto import Progetto, Impostazioni
@@ -17,7 +17,7 @@ from .canvas import pil_a_pixmap
 from .lavori import Miniature, Elaborazione
 from .scelta import PaginaScelta, elenca_pdf
 from .revisione import PaginaRevisione
-from .stile import FOGLIO
+from . import stile as S
 
 TITOLO = 'AreaPlan'
 
@@ -29,6 +29,11 @@ class FinestraElaborazione(QDialog):
         self.setModal(True)
         self.setMinimumWidth(560)
         lay = QVBoxLayout(self)
+        lay.setContentsMargins(24, 20, 24, 20)
+        lay.setSpacing(14)
+        t = QLabel('Elaborazione delle planimetrie')
+        t.setObjectName('titolo')
+        lay.addWidget(t)
         self.l = QLabel('Preparazione…')
         self.l.setWordWrap(True)
         lay.addWidget(self.l)
@@ -44,6 +49,7 @@ class FinestraElaborazione(QDialog):
         bl = QHBoxLayout()
         bl.addStretch(1)
         self.b = QPushButton('Interrompi')
+        self.b.setMinimumWidth(180)
         bl.addWidget(self.b)
         lay.addLayout(bl)
         self.finito = False
@@ -61,6 +67,58 @@ class FinestraElaborazione(QDialog):
             super().closeEvent(e)
 
 
+class BarraSuperiore(QFrame):
+    """Marchio, i tre passaggi (Cartella, Revisione, Esporta), stato del salvataggio."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName('barra')
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(24, 10, 24, 10)
+        lay.setSpacing(10)
+        m = QLabel()
+        m.setPixmap(S.logo(32))
+        lay.addWidget(m)
+        t = QLabel(TITOLO)
+        t.setObjectName('marchio')
+        lay.addWidget(t)
+        lay.addStretch(1)
+        self.passi = []
+        self.gruppo = QButtonGroup(self)
+        self.gruppo.setExclusive(True)
+        for i, nome in enumerate(('Cartella', 'Revisione', 'Esporta')):
+            if i:
+                tr = QFrame()
+                tr.setObjectName('trattino')
+                lay.addWidget(tr, 0, Qt.AlignVCenter)
+            b = QPushButton(f'{i + 1}   {nome}')
+            b.setObjectName('passo')
+            b.setCheckable(True)
+            b.setCursor(Qt.PointingHandCursor)
+            self.gruppo.addButton(b, i)
+            self.passi.append(b)
+            lay.addWidget(b)
+        self.passi[2].setCheckable(False)       # l'esportazione è una finestra, non una pagina
+        lay.addStretch(1)
+        self.l_salvato = QLabel()
+        self.l_salvato.setObjectName('salvato')
+        lay.addWidget(self.l_salvato)
+        self.b_esporta = QPushButton('  Esporta…')
+        self.b_esporta.setObjectName('primario')
+        self.b_esporta.setIcon(S.icona('scarica', '#FFFFFF', colore_spento='#FFFFFF'))
+        lay.addWidget(self.b_esporta)
+        self.salvato(True)
+
+    def attiva(self, i):
+        self.passi[i].setChecked(True)
+
+    def salvato(self, ok, testo=None):
+        col = S.VERDE if ok else S.ROSSO
+        segno = '✓' if ok else '!'
+        self.l_salvato.setText(f'<span style="color:{col}; font-weight:700">{segno}</span>&nbsp; '
+                               f'{testo or ("Lavoro salvato" if ok else "Impossibile salvare!")}')
+
+
 class Finestra(QMainWindow):
     def __init__(self, impostazioni=None):
         super().__init__()
@@ -72,7 +130,19 @@ class Finestra(QMainWindow):
         self._th_min = None
         self._th_elab = None
         self.pile = QStackedWidget()
-        self.setCentralWidget(self.pile)
+        self.barra = BarraSuperiore()
+        centro = QWidget()
+        centro.setObjectName('pagina')
+        cl = QVBoxLayout(centro)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.setSpacing(0)
+        cl.addWidget(self.barra)
+        cl.addWidget(self.pile, 1)
+        self.setCentralWidget(centro)
+        self.barra.passi[0].clicked.connect(self.mostra_scelta)
+        self.barra.passi[1].clicked.connect(self.mostra_revisione)
+        self.barra.passi[2].clicked.connect(self.esporta)
+        self.barra.b_esporta.clicked.connect(self.esporta)
         self.scelta = PaginaScelta()
         self.revisione = PaginaRevisione(self.imp, self._immagine)
         self.pile.addWidget(self.scelta)
@@ -88,7 +158,7 @@ class Finestra(QMainWindow):
         self._timer.setSingleShot(True)
         self._timer.setInterval(600)
         self._timer.timeout.connect(self.salva)
-        self.statusBar().showMessage('I PDF originali non vengono mai modificati. Il lavoro si salva da solo.')
+        self.aggiorna_barra()
 
     # ------------------------------------------------------------ progetto
     def riprendi(self):
@@ -155,6 +225,10 @@ class Finestra(QMainWindow):
 
     def salva_dopo(self):
         self._timer.start()
+        if self.progetto:
+            con_zone = any(pl.zone for pl in self.progetto.planimetrie)
+            self.barra.b_esporta.setEnabled(con_zone)
+            self.barra.passi[2].setEnabled(con_zone)
 
     def salva(self):
         if self.progetto is None:
@@ -163,7 +237,9 @@ class Finestra(QMainWindow):
             self.progetto.salva()
         except OSError:
             registro.errore('salvataggio')
-            self.statusBar().showMessage('Attenzione: impossibile salvare il lavoro!', 10000)
+            self.barra.salvato(False)
+            return
+        self.barra.salvato(True)
 
     # ------------------------------------------------------------ pagine
     def mostra_scelta(self):
@@ -172,13 +248,26 @@ class Finestra(QMainWindow):
                 self.scelta.aggiorna_voce(pl)
             self.scelta.aggiorna_banner()
         self.pile.setCurrentWidget(self.scelta)
+        self.aggiorna_barra()
 
     def mostra_revisione(self):
         if not self.progetto or not any(pl.elaborata for pl in self.progetto.planimetrie):
+            self.aggiorna_barra()
             return
         self.revisione.imposta_progetto(self.progetto)
         self.pile.setCurrentWidget(self.revisione)
         self.revisione.vista.setFocus()
+        self.aggiorna_barra()
+
+    def aggiorna_barra(self):
+        elaborate = bool(self.progetto and any(pl.elaborata for pl in self.progetto.planimetrie))
+        con_zone = bool(self.progetto and any(pl.zone for pl in self.progetto.planimetrie))
+        b = self.barra
+        b.passi[0].setEnabled(True)
+        b.passi[1].setEnabled(elaborate)
+        b.passi[2].setEnabled(con_zone)
+        b.b_esporta.setEnabled(con_zone)
+        b.attiva(1 if self.pile.currentWidget() is self.revisione else 0)
 
     # ------------------------------------------------------------ elaborazione
     def elabora(self, chiavi, automatico=False):
@@ -239,6 +328,12 @@ class Finestra(QMainWindow):
                      f'{conteggio["controllo"]} da controllare, {conteggio["errore"]} con errore.')
             dlg.l.setText(testo)
             dlg.b.setText('Vai alla revisione')
+            dlg.b.setObjectName('primario')
+            dlg.b.setIcon(S.icona('freccia', '#FFFFFF'))
+            dlg.b.setLayoutDirection(Qt.RightToLeft)
+            dlg.b.style().unpolish(dlg.b)
+            dlg.b.style().polish(dlg.b)
+            dlg.b.setEnabled(True)
             dlg.b.clicked.disconnect()
             dlg.b.clicked.connect(dlg.accept)
             if automatico:
@@ -275,6 +370,7 @@ class Finestra(QMainWindow):
         from .esportazione import FinestraEsporta
         self.salva()
         FinestraEsporta(self.progetto, self.imp, self).exec()
+        self.aggiorna_barra()
 
     def gestisci_colori(self):
         from .colori import FinestraColori
@@ -301,8 +397,7 @@ class Finestra(QMainWindow):
 def crea_app(argv=None):
     app = QApplication.instance() or QApplication(argv or sys.argv)
     app.setApplicationName(TITOLO)
-    app.setStyle('Fusion')
-    app.setStyleSheet(FOGLIO)
+    S.applica_tema(app)
     base = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent.parent))
     icona = base / 'risorse' / 'areaplan.png'
     if icona.exists():
