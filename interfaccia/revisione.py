@@ -15,6 +15,7 @@ from motore.progetto import Zona, PRONTA, DA_CONTROLLARE, CONFERMATA, ERRORE
 from .canvas import Vista, pil_a_pixmap
 from .stile import COLORI_STATO, icona_stato, icona_colore
 from .testi import formato_m2
+from motore.formati import plurale
 
 MODO_ASSEGNA, MODO_TRACCIA, MODO_DIVIDI, MODO_SCALA = 'assegna', 'traccia', 'dividi', 'scala'
 
@@ -256,7 +257,7 @@ class PaginaRevisione(QWidget):
                     n += 1
             self._dopo_modifica()
             c = self.imp.colore(cid)
-            self.l_selezione.setText(f'Colore "{c.nome}" dato a {n} zona/e. Se era un errore: Annulla.')
+            self.l_selezione.setText(f'Colore "{c.nome}" dato a {plurale(n, "zona", "zone")}. Se era un errore: Annulla.')
         else:
             self._aggiorna_totali()
         self._segna_colore_attivo()
@@ -449,7 +450,7 @@ class PaginaRevisione(QWidget):
             if c is None:
                 continue
             if n.get(c.id):
-                txt = f'{c.nome}\n   {formato_m2(tot.get(c.id, 0)) if ppm else "scala mancante"}  ({n[c.id]} zone)'
+                txt = f'{c.nome}\n   {formato_m2(tot.get(c.id, 0)) if ppm else "scala mancante"}  ({plurale(n[c.id], "zona", "zone")})'
             else:
                 txt = c.nome
             it.setText(txt)
@@ -468,7 +469,7 @@ class PaginaRevisione(QWidget):
             self.l_selezione.setText('Nessuna zona selezionata.')
         else:
             a = sum(z.area_m2(ppm) for z in sel) if ppm else 0
-            self.l_selezione.setText(f'{len(sel)} zona/e selezionata/e: {formato_m2(a)}. '
+            self.l_selezione.setText(f'{plurale(len(sel), "zona selezionata", "zone selezionate")}: {formato_m2(a)}. '
                                      'Clic su un colore per cambiarlo.')
         self.b_cancella.setEnabled(bool(sel))
         self.b_annulla.setEnabled(bool(self.pl and self.pl.storia))

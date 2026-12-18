@@ -17,3 +17,7 @@ def m2(v):
 def m2_csv(v):
     """Come nei CSV di riferimento: '30,45 m²', '25,8 m²', '11 m²'."""
     return numero(round(v, 2), togli_zeri=True) + ' m²'
+
+
+def plurale(n, singolare, plurale_):
+    return f'{n} {singolare if n == 1 else plurale_}'

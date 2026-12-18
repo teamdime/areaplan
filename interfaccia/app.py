@@ -270,7 +270,11 @@ class Finestra(QMainWindow):
 
     # ------------------------------------------------------------ altro
     def esporta(self):
-        QMessageBox.information(self, TITOLO, 'Esportazione: in arrivo.')
+        if not self.progetto:
+            return
+        from .esportazione import FinestraEsporta
+        self.salva()
+        FinestraEsporta(self.progetto, self.imp, self).exec()
 
     def gestisci_colori(self):
         from .colori import FinestraColori

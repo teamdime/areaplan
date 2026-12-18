@@ -73,7 +73,10 @@ def immagine_pagina(path, i, dpi=DPI, annotazioni=False):
             doc.close()
 
 
-def _scansione_da_immagini(pg, W, H):
+def _scansione_da_immagini(pg, W, H, bx0=0.0, by1=None):
+    """Compone le immagini della pagina nello spazio PDF non ruotato (W x H, angolo
+    in alto a sinistra = bx0, by1)."""
+    by1 = H if by1 is None else by1
     out = None
     for o in pg.get_objects(max_depth=3):
         if o.type != pdfium_raw.FPDF_PAGEOBJ_IMAGE:
@@ -91,7 +94,7 @@ def _scansione_da_immagini(pg, W, H):
         if abs(a.shape[1] - w) > 1.5 or abs(a.shape[0] - h) > 1.5:
             interp = cv2.INTER_AREA if a.shape[1] > w else cv2.INTER_NEAREST
             a = cv2.resize(a, (w, h), interpolation=interp)
-        ox, oy = round(x0 * K), round((H - y1) * K)
+        ox, oy = round((x0 - bx0) * K), round((by1 - y1) * K)
         sx, sy = max(0, -ox), max(0, -oy)
         ox, oy = max(0, ox), max(0, oy)
         hh = min(out.shape[0] - oy, a.shape[0] - sy)
@@ -111,9 +114,18 @@ def scansione(path, i):
         try:
             pg = doc[i]
             W, H = pg.get_size()
-            out = _scansione_da_immagini(pg, W, H)
+            rot = pg.get_rotation() % 360
+            if rot in (90, 270):
+                W, H = H, W                       # dimensioni non ruotate
+            try:
+                bx0, _, _, by1 = pg.get_cropbox()
+            except Exception:
+                bx0, by1 = 0.0, H
+            out = _scansione_da_immagini(pg, W, H, bx0, by1)
             if out is None:
                 out = np.array(pg.render(scale=K, grayscale=True).to_pil().convert('L'))
+            elif rot:
+                out = np.ascontiguousarray(np.rot90(out, {90: -1, 180: 2, 270: 1}[rot]))
             pg.close()
             return out
         finally:
@@ -183,7 +195,7 @@ def leggi_scala(path, i):
                                   ((w['x0'] + w['x1']) / 2, (w['top'] + w['bottom']) / 2)))
         if not etichette:
             testo = ''.join(c['text'] for c in p.chars)
-            m = _RE_METRI.search(testo)
+            m = _RE_METRI.search(testo) or _RE_METRI.search(testo[::-1])   # pagine ruotate
             if not m:
                 return None, 'Quota "10 metri" non trovata nel PDF'
             etichette.append((float(m.group(1).replace(',', '.')), None))

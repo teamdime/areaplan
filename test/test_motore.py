@@ -168,3 +168,22 @@ def test_campione_51():
     assert all(a < 300 for a in aree)                     # niente esterno
     tipi = {p.tipo for p in r.proposte}
     assert 'scala' not in tipi                             # la rosa dei venti non è una scala
+
+
+@pytest.mark.parametrize('rot', [90, 180, 270])
+def test_pagina_ruotata(tmp_path, pdf_prova, rot):
+    import pikepdf
+    f = tmp_path / f'rot{rot}.pdf'
+    with pikepdf.open(pdf_prova) as p:
+        p.pages[0].obj.Rotate = rot
+        p.save(f)
+    r = E.analizza_pagina(f, 0)
+    assert r.scala is not None and P.scala_comune(r.scala.rapporto) == 200
+    W, H = r.larghezza, r.altezza
+    s = r.scala.pt_per_m
+    # il centro del soggiorno, ruotato come la pagina
+    x, y = S.centro_pt('soggiorno')
+    cx, cy = {90: (S.H_PT - y, x), 180: (S.W_PT - x, S.H_PT - y), 270: (y, S.W_PT - x)}[rot]
+    sogg = [p for p in r.proposte if G.contiene(p.punti, cx, cy)]
+    assert len(sogg) == 1
+    assert abs(G.area_m2(sogg[0].punti, s) / S.area_attesa('soggiorno') - 1) < 0.03

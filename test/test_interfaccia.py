@@ -143,6 +143,18 @@ def test_flusso_completo(finestra, tmp_path):
     # conferma e ripresa del lavoro dopo la chiusura
     r._conferma(True)
     assert r.pl.stato == CONFERMATA
+
+    # esportazione dalla finestra (file unico, tutti i formati)
+    from interfaccia.esportazione import FinestraEsporta
+    d = FinestraEsporta(w.progetto, w.imp, w)
+    d.e_cart.setText(str(tmp_path / 'uscita'))
+    d.r_unico.setChecked(True)
+    d.aggiorna()
+    assert not d.avviso.isVisible() or 'non' not in d.avviso.text()
+    creati, errori = d.esporta(conferma=False)
+    assert not errori and sorted(p.suffix for p in creati) == ['.csv', '.pdf', '.xlsx']
+    assert all(p.stat().st_size > 0 for p in creati)
+    d.close()
     zone = len(r.pl.zone)
     w.close()
     from interfaccia.app import Finestra

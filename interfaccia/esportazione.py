@@ -1,0 +1,287 @@
+"""Finestra di esportazione con anteprima."""
+from __future__ import annotations
+
+import tempfile
+from pathlib import Path
+
+from PySide6.QtCore import Qt, QTimer, QUrl
+from PySide6.QtGui import QDesktopServices, QPixmap
+from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QGridLayout, QGroupBox, QListWidget,
+                               QListWidgetItem, QPushButton, QCheckBox, QRadioButton, QLineEdit, QLabel,
+                               QFileDialog, QMessageBox, QSplitter, QWidget, QTableWidget, QTableWidgetItem,
+                               QHeaderView, QButtonGroup, QScrollArea)
+
+from motore import esporta as X, pdf as P
+from motore.progetto import CONFERMATA
+from . import registro
+from .canvas import pil_a_pixmap
+from .stile import icona_stato, icona_colore
+from .testi import formato_m2
+from motore.formati import plurale
+
+
+class FinestraEsporta(QDialog):
+    def __init__(self, progetto, impostazioni, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle('Esporta i risultati')
+        self.resize(1250, 800)
+        self.p, self.imp = progetto, impostazioni
+        self.creati = []
+        pref = dict(impostazioni.export or {})
+        lay = QVBoxLayout(self)
+        split = QSplitter(Qt.Horizontal)
+        lay.addWidget(split, 1)
+
+        # ---------------- sinistra: scelte
+        sx = QWidget()
+        sl = QVBoxLayout(sx)
+        sl.setContentsMargins(0, 0, 0, 0)
+        g1 = QGroupBox('1. Quali planimetrie')
+        g1l = QVBoxLayout(g1)
+        self.lista = QListWidget()
+        for pl in progetto.planimetrie:
+            if not pl.elaborata:
+                continue
+            n = len(pl.zone)
+            it = QListWidgetItem(icona_stato(pl.stato), f'{pl.nome}  –  {pl.stato}, {n} zone')
+            it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
+            it.setCheckState(Qt.Checked if n else Qt.Unchecked)
+            it.setData(Qt.UserRole, pl.chiave)
+            self.lista.addItem(it)
+        self.lista.itemChanged.connect(self.aggiorna_dopo)
+        g1l.addWidget(self.lista)
+        bl = QHBoxLayout()
+        for testo, crit in (('Tutte con zone', lambda pl: bool(pl.zone)),
+                            ('Solo confermate', lambda pl: pl.stato == CONFERMATA and bool(pl.zone)),
+                            ('Nessuna', lambda pl: False)):
+            b = QPushButton(testo)
+            b.clicked.connect(lambda _=False, c=crit: self._seleziona(c))
+            bl.addWidget(b)
+        g1l.addLayout(bl)
+        sl.addWidget(g1, 1)
+
+        g2 = QGroupBox('2. Formati')
+        g2l = QVBoxLayout(g2)
+        self.c_excel = QCheckBox('Excel (.xlsx): dettaglio delle zone e totali per colore')
+        self.c_csv = QCheckBox('CSV (;) come quelli delle misure precedenti')
+        self.c_pdf = QCheckBox('PDF colorato (zone modificabili, con i m²)')
+        self.c_riep = QCheckBox('    aggiungi al PDF una pagina di riepilogo')
+        for c, k, d in ((self.c_excel, 'excel', True), (self.c_csv, 'csv', True), (self.c_pdf, 'pdf', True),
+                        (self.c_riep, 'riepilogo_pdf', True)):
+            c.setChecked(pref.get(k, d))
+            c.toggled.connect(self.aggiorna_dopo)
+            g2l.addWidget(c)
+        self.c_pdf.toggled.connect(self.c_riep.setEnabled)
+        sl.addWidget(g2)
+
+        g3 = QGroupBox('3. File')
+        g3l = QGridLayout(g3)
+        self.r_uno = QRadioButton('Un file per ogni PDF (es. nome_MISURATA.pdf)')
+        self.r_unico = QRadioButton('Un file unico con tutto, chiamato:')
+        grp = QButtonGroup(self)
+        grp.addButton(self.r_uno)
+        grp.addButton(self.r_unico)
+        (self.r_unico if pref.get('unico') else self.r_uno).setChecked(True)
+        self.e_nome = QLineEdit(pref.get('nome_unico', 'AreaPlan_superfici'))
+        self.r_uno.toggled.connect(self.aggiorna_dopo)
+        self.e_nome.textChanged.connect(self.aggiorna_dopo)
+        g3l.addWidget(self.r_uno, 0, 0, 1, 2)
+        g3l.addWidget(self.r_unico, 1, 0)
+        g3l.addWidget(self.e_nome, 1, 1)
+        sl.addWidget(g3)
+
+        g4 = QGroupBox('4. Cartella dove salvare')
+        g4l = QHBoxLayout(g4)
+        cart = pref.get('cartella') or str(progetto.cartella / 'Misure AreaPlan')
+        self.e_cart = QLineEdit(cart)
+        self.e_cart.textChanged.connect(self.aggiorna_dopo)
+        b = QPushButton('Sfoglia…')
+        b.clicked.connect(self._sfoglia)
+        g4l.addWidget(self.e_cart, 1)
+        g4l.addWidget(b)
+        sl.addWidget(g4)
+        split.addWidget(sx)
+
+        # ---------------- destra: anteprima
+        dx = QWidget()
+        dl = QVBoxLayout(dx)
+        dl.setContentsMargins(0, 0, 0, 0)
+        self.avviso = QLabel()
+        self.avviso.setWordWrap(True)
+        self.avviso.setStyleSheet('background:#fff1e0; border:1px solid #e0a050; border-radius:5px; padding:8px;')
+        dl.addWidget(self.avviso)
+        ga = QGroupBox('Anteprima')
+        gal = QVBoxLayout(ga)
+        self.l_file = QLabel()
+        self.l_file.setWordWrap(True)
+        self.l_file.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        gal.addWidget(self.l_file)
+        self.tab = QTableWidget(0, 2)
+        self.tab.setHorizontalHeaderLabels(['Colore', 'Superficie'])
+        self.tab.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.tab.verticalHeader().setVisible(False)
+        self.tab.setMaximumHeight(240)
+        gal.addWidget(self.tab)
+        self.img = QLabel('…')
+        self.img.setAlignment(Qt.AlignCenter)
+        scroll = QScrollArea()
+        scroll.setWidget(self.img)
+        scroll.setWidgetResizable(True)
+        gal.addWidget(scroll, 1)
+        dl.addWidget(ga, 1)
+        split.addWidget(dx)
+        split.setSizes([560, 690])
+
+        bb = QHBoxLayout()
+        bb.addStretch(1)
+        b_ann = QPushButton('Chiudi')
+        b_ann.clicked.connect(self.reject)
+        self.b_ok = QPushButton('Esporta')
+        self.b_ok.setObjectName('primario')
+        self.b_ok.clicked.connect(self.esporta)
+        bb.addWidget(b_ann)
+        bb.addWidget(self.b_ok)
+        lay.addLayout(bb)
+
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(350)
+        self._timer.timeout.connect(self.aggiorna)
+        self._tmp = tempfile.TemporaryDirectory(prefix='areaplan-anteprima-')
+        self.aggiorna()
+
+    # ------------------------------------------------------------------
+    def _seleziona(self, crit):
+        self.lista.blockSignals(True)
+        for i in range(self.lista.count()):
+            it = self.lista.item(i)
+            pl = self.p.trova(it.data(Qt.UserRole))
+            it.setCheckState(Qt.Checked if crit(pl) else Qt.Unchecked)
+        self.lista.blockSignals(False)
+        self.aggiorna_dopo()
+
+    def _sfoglia(self):
+        d = QFileDialog.getExistingDirectory(self, 'Cartella dove salvare', self.e_cart.text())
+        if d:
+            self.e_cart.setText(d)
+
+    def scelte(self):
+        out = []
+        for i in range(self.lista.count()):
+            it = self.lista.item(i)
+            if it.checkState() == Qt.Checked:
+                out.append(self.p.trova(it.data(Qt.UserRole)))
+        return out
+
+    def opzioni(self):
+        nome = ''.join(c for c in self.e_nome.text().strip() if c not in '\\/:*?"<>|') or 'AreaPlan_superfici'
+        return X.Opzioni(excel=self.c_excel.isChecked(), csv=self.c_csv.isChecked(), pdf=self.c_pdf.isChecked(),
+                         unico=self.r_unico.isChecked(), cartella=self.e_cart.text().strip(), nome_unico=nome,
+                         riepilogo_pdf=self.c_riep.isChecked())
+
+    def aggiorna_dopo(self, *_):
+        self._timer.start()
+
+    def aggiorna(self):
+        pls = self.scelte()
+        opz = self.opzioni()
+        nc = X.non_confermate(pls)
+        senza_scala = [pl for pl in pls if not pl.pt_per_m]
+        avvisi = []
+        if nc:
+            avvisi.append(f'<b>Attenzione:</b> {plurale(len(nc), "planimetria scelta non è confermata", "planimetrie scelte non sono confermate")}: '
+                          + ', '.join(pl.nome for pl in nc[:4]) + ('…' if len(nc) > 4 else ''))
+        if senza_scala:
+            avvisi.append(f'<b>{plurale(len(senza_scala), "planimetria", "planimetrie")} senza scala:</b> le superfici risulteranno 0.')
+        self.avviso.setText('<br>'.join(avvisi))
+        self.avviso.setVisible(bool(avvisi))
+        piano = X.piano(pls, opz) if pls else []
+        if not pls:
+            self.l_file.setText('Nessuna planimetria scelta.')
+        elif not piano:
+            self.l_file.setText('Nessun formato scelto.')
+        else:
+            esistenti = [f for _, f, _ in piano if Path(f).exists()]
+            self.l_file.setText(f'{"Verrà creato 1 file" if len(piano) == 1 else f"Verranno creati {len(piano)} file"} in <b>{opz.cartella}</b>:<br>'
+                                + '<br>'.join(('• ' + Path(f).name + (' <i>(sostituisce quello esistente)</i>'
+                                                                       if Path(f) in esistenti else ''))
+                                              for _, f, _ in piano[:12])
+                                + ('<br>…' if len(piano) > 12 else ''))
+        self.b_ok.setEnabled(bool(piano))
+        # totali per colore
+        rr = X.righe(pls, self.imp)
+        col = X.ordine_colori(self.imp, rr)
+        self.tab.setRowCount(len(col) + 1)
+        for r, (cid, nome, hx) in enumerate(col):
+            self.tab.setItem(r, 0, QTableWidgetItem(icona_colore(hx), nome))
+            a = QTableWidgetItem(formato_m2(sum(x.area for x in rr if x.colore_id == cid)))
+            a.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            self.tab.setItem(r, 1, a)
+        t0 = QTableWidgetItem('Totale')
+        f = t0.font()
+        f.setBold(True)
+        t0.setFont(f)
+        t1 = QTableWidgetItem(formato_m2(sum(x.area for x in rr)))
+        t1.setFont(f)
+        t1.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.tab.setItem(len(col), 0, t0)
+        self.tab.setItem(len(col), 1, t1)
+        # immagine della prima planimetria colorata
+        prima = next((pl for pl in pls if pl.zone), None)
+        if prima is None:
+            self.img.setPixmap(QPixmap())
+            self.img.setText('Nessuna zona da mostrare')
+            return
+        try:
+            f = Path(self._tmp.name) / 'anteprima.pdf'
+            X.esporta_pdf(f, [(prima.file, [prima])], self.imp, self.p.cartella, riepilogo=False,
+                          solo_pagine_misurate=True)
+            dpi = max(30, min(110, 72 * max(300, self.img.width() - 30) / max(1.0, prima.larghezza or 595)))
+            img = P.immagine_pagina(f, 0, dpi=dpi, annotazioni=True)
+            self.img.setPixmap(pil_a_pixmap(img))
+            self.img.setToolTip(f'Anteprima del PDF colorato: {prima.nome}')
+        except Exception:
+            registro.errore('anteprima')
+            self.img.setText('Anteprima non disponibile')
+
+    # ------------------------------------------------------------------
+    def esporta(self, conferma=True):
+        pls = self.scelte()
+        opz = self.opzioni()
+        if not pls:
+            return
+        nc = X.non_confermate(pls)
+        if nc and conferma:
+            r = QMessageBox.question(self, 'Planimetrie non confermate',
+                                     f'{plurale(len(nc), "planimetria scelta non è ancora confermata", "planimetrie scelte non sono ancora confermate")}.\n'
+                                     'Vuoi esportarle lo stesso?')
+            if r != QMessageBox.Yes:
+                return
+        esistenti = [f for _, f, _ in X.piano(pls, opz) if Path(f).exists()]
+        if esistenti and conferma:
+            r = QMessageBox.question(self, 'File già presenti',
+                                     f'{len(esistenti)} file esistono già e verranno sostituiti.\nContinuare?')
+            if r != QMessageBox.Yes:
+                return
+        self.imp.export = {'excel': opz.excel, 'csv': opz.csv, 'pdf': opz.pdf, 'unico': opz.unico,
+                           'cartella': opz.cartella, 'nome_unico': opz.nome_unico,
+                           'riepilogo_pdf': opz.riepilogo_pdf}
+        try:
+            self.imp.salva()
+        except OSError:
+            pass
+        creati, errori = X.esegui(pls, opz, self.imp, self.p.cartella)
+        self.creati = creati
+        if not conferma:
+            return creati, errori
+        testo = f'Creati {len(creati)} file in:\n{opz.cartella}'
+        if errori:
+            testo += '\n\nNon è stato possibile creare:\n' + '\n'.join(f'• {Path(f).name}: {m}' for f, m in errori)
+        box = QMessageBox(QMessageBox.Warning if errori else QMessageBox.Information, 'Esportazione', testo,
+                          parent=self)
+        b_apri = box.addButton('Apri la cartella', QMessageBox.ActionRole)
+        box.addButton('OK', QMessageBox.AcceptRole)
+        box.exec()
+        if box.clickedButton() is b_apri:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(opz.cartella))
+        return creati, errori
