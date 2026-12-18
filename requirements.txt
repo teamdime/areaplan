@@ -1,4 +1,8 @@
-pdfplumber
-pypdfium2
-opencv-python-headless
-numpy
+pdfplumber>=0.11
+pypdfium2>=4.30
+opencv-python-headless>=4.9
+numpy>=1.26
+shapely>=2.0
+pikepdf>=9.0
+openpyxl>=3.1
+PySide6-Essentials>=6.7
