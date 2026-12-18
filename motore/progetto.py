@@ -319,6 +319,13 @@ def zone_per_colore_altrove(escludi=None):
     return out
 
 
+def _contenuto_o_vuoto(percorso: Path) -> str:
+    try:
+        return hash_file(percorso)
+    except OSError:
+        return ''
+
+
 class Progetto:
     def __init__(self, cartella, percorso_salvataggio=None):
         self.cartella = Path(cartella).resolve()
@@ -495,10 +502,7 @@ class Progetto:
                     pl.pagine_totali = n
                     if pl.elaborata and imp and pl.impronta != imp:
                         if contenuto is None:
-                            try:
-                                contenuto = hash_file(percorso)
-                            except OSError:
-                                contenuto = ''
+                            contenuto = _contenuto_o_vuoto(percorso)
                         if pl.hash and contenuto:
                             stesso = contenuto == pl.hash
                         elif pl.impronta:
@@ -515,6 +519,13 @@ class Progetto:
                         pl.impronta = imp
                         if contenuto:
                             pl.hash = contenuto
+                    elif pl.elaborata and imp and not pl.hash:
+                        # lavoro salvato dalla versione 1.0 e file non cambiato: si aggiunge
+                        # l'impronta del contenuto, che fa ritrovare il lavoro se la cartella
+                        # viene spostata o rinominata
+                        if contenuto is None:
+                            contenuto = _contenuto_o_vuoto(percorso)
+                        pl.hash = contenuto
                 nuove.append(pl)
         # le pagine di file spariti restano in fondo (il lavoro non si perde)
         presenti = {p.chiave for p in nuove}

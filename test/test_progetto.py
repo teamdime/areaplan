@@ -196,6 +196,25 @@ def test_lavoro_ritrovato_se_la_cartella_cambia(tmp_path, monkeypatch):
     assert Progetto.cerca_lavoro_spostato(altra, ['a.pdf', 'b.pdf']) is None
 
 
+def test_salvataggi_della_versione_1_0_ricevono_l_impronta_del_contenuto(tmp_path):
+    """La versione 1.0 non salvava l'impronta del contenuto: alla prima apertura, se il PDF
+    non è cambiato, la si aggiunge (serve a ritrovare il lavoro se la cartella si sposta)."""
+    cart, p = prepara(tmp_path)
+    pl = p.planimetrie[0]
+    p.applica_risultato(pl, E.analizza_pagina(cart / 'a.pdf', 0))
+    pl.zone.append(Zona('c1', pl.proposte[0].punti))
+    pl.stato = CONFERMATA
+    pl.hash = ''
+    p.salva()
+    q = Progetto.apri(cart, tmp_path / 'dati' / 'p.json')
+    assert not q.trova('a.pdf#0').hash
+    q.aggiorna_elenco({'a.pdf': 1, 'b.pdf': 2})
+    r = q.trova('a.pdf#0')
+    assert r.hash == P.hash_file(cart / 'a.pdf')
+    assert r.stato == CONFERMATA and len(r.zone) == 1 and not r.motivi
+    assert not q.trova('b.pdf#0').hash          # mai elaborata: niente da ricordare
+
+
 def test_colori_usati_nelle_altre_cartelle(tmp_path, monkeypatch):
     monkeypatch.setenv('AREAPLAN_DATI', str(tmp_path / 'dati'))
     for nome, colore in (('uno', 'c1'), ('due', 'c3')):
