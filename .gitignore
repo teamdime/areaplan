@@ -1,0 +1,10 @@
+__pycache__/
+.venv/
+build/
+dist/
+# I PDF contengono dati personali: non vanno nel repository
+*.pdf
+!test/dati/*.pdf
+*.spec.bak
+.pytest_cache/
+screenshot/
