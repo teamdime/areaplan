@@ -7,6 +7,9 @@ dati = [('risorse/areaplan.png', 'risorse'), ('risorse/istruzioni.html', 'risors
 if os.path.exists('risorse/compilazione.txt'):          # data e codice, scritti da GitHub Actions
     dati.append(('risorse/compilazione.txt', 'risorse'))
 dati += collect_data_files('pdfminer')
+# Tesseract (OCR delle destinazioni) con il solo italiano, preparato da GitHub Actions
+if os.path.isdir('tesseract_win'):
+    dati.append(('tesseract_win', 'tesseract'))
 
 a = Analysis(
     ['AreaPlan.py'],

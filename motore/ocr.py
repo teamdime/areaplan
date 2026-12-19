@@ -262,7 +262,7 @@ def _ocr(img, t) -> list:
     with tempfile.TemporaryDirectory(prefix='areaplan_ocr_') as td:
         f = Path(td) / 'p.png'
         cv2.imwrite(str(f), img)
-        r = _esegui(t, [str(f), 'stdout', '-l', 'ita', '--psm', '11', 'tsv'])
+        r = _esegui(t, [str(f), 'stdout', '-l', 'ita', '--psm', '11', '-c', 'tessedit_create_tsv=1'])
     out = []
     for row in csv.DictReader(io.StringIO(r.stdout), delimiter='\t', quoting=csv.QUOTE_NONE):
         testo = (row.get('text') or '').strip()

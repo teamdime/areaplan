@@ -27,6 +27,25 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pytest
 
+      # Tesseract per leggere le destinazioni dei vani (Camera, Bagno, W.C., …): si installa qui,
+      # si aggiunge l'italiano e se ne copia l'essenziale dentro l'eseguibile.
+      - name: Prepara Tesseract (OCR) con l'italiano
+        shell: pwsh
+        run: |
+          choco install tesseract -y --no-progress
+          $src = 'C:\Program Files\Tesseract-OCR'
+          if (-not (Test-Path "$src\tesseract.exe")) { throw 'Tesseract non installato' }
+          Invoke-WebRequest -Uri 'https://github.com/tesseract-ocr/tessdata_fast/raw/main/ita.traineddata' -OutFile ita.traineddata
+          if ((Get-Item ita.traineddata).Length -lt 1000000) { throw 'ita.traineddata non scaricato' }
+          Copy-Item ita.traineddata "$src\tessdata\" -Force
+          New-Item -ItemType Directory -Force tesseract_win\tessdata | Out-Null
+          Copy-Item "$src\tesseract.exe", "$src\*.dll" tesseract_win\
+          Copy-Item ita.traineddata tesseract_win\tessdata\
+          Get-ChildItem "$src" -Filter '*.txt' | Where-Object { $_.Name -match 'LICENSE|COPYING' } | Copy-Item -Destination tesseract_win\
+          & tesseract_win\tesseract.exe --version
+          & tesseract_win\tesseract.exe --list-langs --tessdata-dir tesseract_win\tessdata
+          "{0:N1} MB" -f ((Get-ChildItem tesseract_win -Recurse | Measure-Object Length -Sum).Sum / 1MB)
+
       # Il lanciatore (bootloader) di PyInstaller viene compilato qui dal codice sorgente invece di
       # usare quello già pronto: quello già pronto è condiviso da molti programmi, anche malevoli,
       # e gli antivirus lo segnalano più spesso.

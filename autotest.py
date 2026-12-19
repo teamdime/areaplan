@@ -44,6 +44,15 @@ def esegui(cartella: Path) -> int:
         S.scrivi_pdf(pdfs / 'prova_A.pdf')
         S.scrivi_pdf(pdfs / 'prova_B.pdf', pagine=2)
         (pdfs / 'rotto.pdf').write_bytes(b'%PDF-1.4 rotto')
+        # destinazioni con l'OCR: nell'eseguibile Tesseract deve esserci (è incluso)
+        from motore import elabora as E, ocr as O
+        log(f'Tesseract: {O.trova_tesseract()}  disponibile={O.disponibile()}')
+        if getattr(sys, 'frozen', False) or O.disponibile():
+            assert O.disponibile(), 'Tesseract (OCR) non trovato'
+            f = S.scrivi_pdf(cartella / 'ocr' / 'ocr.pdf', porte_aperte=True, etichette=True)
+            nomi = sorted({p.nome for p in E.analizza_pagina(f, 0).proposte if p.nome})
+            log(f'Destinazioni lette: {nomi}')
+            assert 'Soggiorno' in nomi and 'Camera' in nomi, nomi
         app = crea_app([])
         w = Finestra(Impostazioni(cartella / 'dati' / 'imp.json'))
         w.show()
