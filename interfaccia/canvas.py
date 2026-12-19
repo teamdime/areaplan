@@ -72,6 +72,7 @@ class Vista(QGraphicsView):
     scala_rilasciata = Signal()
     movimento = Signal(QPointF)
     tasto = Signal(int)
+    rettangolo_scena = Signal(QRectF, object)     # riquadro di selezione, modificatori
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -94,13 +95,17 @@ class Vista(QGraphicsView):
         self.item_scala = []
         self.maniglie_vertici = []
         self.item_traccia = []
+        self.item_limiti = []
         self.evidenziata = None
+        self.modo_rettangolo = False  # trascinare disegna un riquadro di selezione (non sposta)
+        self._rett = None             # (punto iniziale nella scena, oggetto disegnato)
 
     # ------------------------------------------------------------ immagine
     def imposta_immagine(self, pixmap, larghezza_pt, altezza_pt):
         self.scena.clear()
         self.item_proposte, self.item_zone, self.item_etichette = [], {}, []
         self.item_scala, self.maniglie_vertici, self.item_traccia = [], [], []
+        self.item_limiti, self._rett = [], None
         self.evidenziata = None
         self.immagine = QGraphicsPixmapItem(pixmap)
         self.immagine.setTransformationMode(Qt.SmoothTransformation)
@@ -115,6 +120,7 @@ class Vista(QGraphicsView):
         self.scena.clear()
         self.item_proposte, self.item_zone, self.item_etichette = [], {}, []
         self.item_scala, self.maniglie_vertici, self.item_traccia = [], [], []
+        self.item_limiti, self._rett = [], None
         self.evidenziata = None
         self.immagine = None
         if messaggio:
@@ -207,7 +213,8 @@ class Vista(QGraphicsView):
             # etichetta con i m²
             if pt_per_m:
                 x, y = G.punto_etichetta(z.punti)
-                t = QGraphicsSimpleTextItem(formato_m2(z.area_m2(pt_per_m)))
+                nome = getattr(z, 'nome', '')
+                t = QGraphicsSimpleTextItem((nome + '\n' if nome else '') + formato_m2(z.area_m2(pt_per_m)))
                 f = QFont('Segoe UI', 9)
                 f.setBold(True)
                 t.setFont(f)
@@ -342,6 +349,27 @@ class Vista(QGraphicsView):
             self.scena.addItem(d)
             self.item_traccia.append(d)
 
+    def disegna_limiti(self, limiti):
+        """Linee di confine tracciate a mano: fanno da muro per il clic sulle stanze."""
+        for it in self.item_limiti:
+            self.scena.removeItem(it)
+        self.item_limiti = []
+        for i, linea in enumerate(limiti or []):
+            if len(linea) < 2:
+                continue
+            path = QPainterPath(QPointF(*linea[0]))
+            for p in linea[1:]:
+                path.lineTo(QPointF(*p))
+            it = QGraphicsPathItem(path)
+            pen = QPen(QColor('#7a1fa2'), 2.6, Qt.DashDotLine)
+            pen.setCosmetic(True)
+            it.setPen(pen)
+            it.setZValue(Z_ETICHETTE - 1)
+            it.setData(0, ('limite', i))
+            it.setAcceptedMouseButtons(Qt.NoButton)
+            self.scena.addItem(it)
+            self.item_limiti.append(it)
+
     # ------------------------------------------------------------ ricerca
     def oggetto_in(self, pos_vista):
         for it in self.items(pos_vista):
@@ -396,8 +424,23 @@ class Vista(QGraphicsView):
             self.doppio_clic_scena.emit(self.mapToScene(e.position().toPoint()))
 
     def mouseMoveEvent(self, e):
+        if self._rett is not None:
+            inizio, it = self._rett
+            it.setRect(QRectF(inizio, self.mapToScene(e.position().toPoint())).normalized())
+            return
         if self._premuto is not None and e.buttons() & Qt.LeftButton:
             if (e.position() - self._premuto[0]).manhattanLength() >= QApplication.startDragDistance():
+                if self.modo_rettangolo:
+                    inizio = self.mapToScene(self._premuto[0].toPoint())
+                    it = QGraphicsRectItem(QRectF(inizio, inizio))
+                    pen = QPen(QColor('#0050ff'), 1.5, Qt.DashLine)
+                    pen.setCosmetic(True)
+                    it.setPen(pen)
+                    it.setBrush(QBrush(QColor(0, 80, 255, 30)))
+                    it.setZValue(Z_TRACCIA)
+                    self.scena.addItem(it)
+                    self._rett = (inizio, it)
+                    return
                 self._inizia_spostamento(self._premuto[0])
         if self._pan is not None:
             d = e.position() - self._pan
@@ -419,6 +462,15 @@ class Vista(QGraphicsView):
         self.movimento.emit(self.mapToScene(e.position().toPoint()))
 
     def mouseReleaseEvent(self, e):
+        if self._rett is not None:
+            _, it = self._rett
+            r = it.rect()
+            self.scena.removeItem(it)
+            self._rett = None
+            mod = self._premuto[1] if self._premuto else e.modifiers()
+            self._premuto = None
+            self.rettangolo_scena.emit(r, mod)
+            return
         if self._pan is not None:
             self._pan = None
             self._premuto = None

@@ -407,7 +407,7 @@ class Finestra(QMainWindow):
                 'Vuoi continuare?')
             if r != QMessageBox.Yes:
                 return
-        lavori = [(pl.chiave, p.percorso_pdf(pl), pl.pagina, pl.nome) for pl in da_fare]
+        lavori = [(pl.chiave, p.percorso_pdf(pl), pl.pagina, pl.nome, list(pl.limiti)) for pl in da_fare]
         dlg = FinestraElaborazione(self, len(lavori))
         th = Elaborazione(lavori)
         self._th_elab = th

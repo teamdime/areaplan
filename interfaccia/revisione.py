@@ -9,9 +9,9 @@ from PySide6.QtGui import QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QWidget, QHBoxLayout, QVBoxLayout, QPushButton, QLabel, QListWidget,
                                QListWidgetItem, QSplitter, QFrame, QDoubleSpinBox, QInputDialog,
                                QMessageBox, QScrollArea, QProgressBar, QGraphicsDropShadowEffect,
-                               QGraphicsView)
+                               QGraphicsView, QApplication, QLineEdit)
 
-from motore import geometria as G, pdf as P
+from motore import geometria as G, pdf as P, elabora as E, ocr as O
 from motore.progetto import Zona, nuovo_id, PRONTA, CONFERMATA, ERRORE
 from .canvas import Vista
 from . import stile as S
@@ -22,13 +22,18 @@ from .testi import formato_m2
 from motore.formati import plurale
 
 MODO_ASSEGNA, MODO_TRACCIA, MODO_DIVIDI, MODO_SCALA = 'assegna', 'traccia', 'dividi', 'scala'
+MODO_LIMITE, MODO_SELEZIONA = 'limite', 'seleziona'
 
 AIUTI = {
-    MODO_ASSEGNA: 'Clic su una stanza tratteggiata per colorarla · clic su una zona per selezionarla '
-                  '(Ctrl+clic: più zone) e trascinarne i punti blu · doppio clic su un lato: nuovo punto · '
-                  'tasto destro su un punto: toglilo · rotellina: zoom · trascina il foglio per spostarlo',
+    MODO_ASSEGNA: 'Clic dentro una stanza per colorarla, anche se non è tratteggiata · clic su una zona per '
+                  'selezionarla (Ctrl+clic: più zone) e trascinarne i punti blu · doppio clic su un lato: '
+                  'nuovo punto · tasto destro su un punto: toglilo · rotellina: zoom · trascina il foglio per spostarlo',
+    MODO_SELEZIONA: 'Seleziona: clic sulle zone per sceglierle o toglierle, oppure trascina un riquadro. '
+                    'Poi: Cancella, Unisci o clic su un colore per cambiarlo.',
     MODO_TRACCIA: 'Traccia a mano: clic sui vertici; per chiudere doppio clic, Invio o clic sul primo punto. '
-                  'Backspace toglie l\'ultimo punto, Esc annulla.',
+                  'Squadra (o Maiusc): lati ad angolo retto. Backspace toglie l\'ultimo punto, Esc annulla.',
+    MODO_LIMITE: 'Limite: traccia una linea dove la stanza è aperta (porta, arco, fine del corridoio); '
+                 'doppio clic o Invio per finire. Poi clicca la stanza. Tasto destro su un limite: toglilo.',
     MODO_DIVIDI: 'Dividi: traccia una linea che attraversa la zona selezionata '
                  '(clic sui punti, doppio clic o Invio per finire). Esc annulla.',
     MODO_SCALA: 'Imposta la scala: clic sul primo e poi sul secondo estremo di una misura nota '
@@ -38,6 +43,7 @@ AIUTO_CONFERMATA = ('Planimetria confermata: puoi guardarla e cliccare le zone p
                     'Per modificarla premi «Riapri».')
 MSG_CONFERMATA = 'Planimetria confermata: per modificarla premi «Riapri».'
 SOGLIA_M2 = 0.01        # sovrapposizioni più piccole di così non contano
+COLORE_LIMITE = '#7a1fa2' 
 
 
 class PaginaRevisione(QWidget):
@@ -57,6 +63,8 @@ class PaginaRevisione(QWidget):
         self.selezione = []                         # id delle zone selezionate
         self.traccia = []                           # punti in corso (traccia/dividi/scala)
         self._cache_pix = {}
+        self._cache_img = {}                        # scansione per l'analisi (clic e limiti)
+        self._cache_muri = {}
         self._costruisci()
         self._scorciatoie()
 
@@ -181,6 +189,13 @@ class PaginaRevisione(QWidget):
         self.l_selezione.setWordWrap(True)
         self.l_selezione.setMaximumWidth(330)
         al.addWidget(self.l_selezione)
+        self.e_nome = QLineEdit()
+        self.e_nome.setPlaceholderText('Destinazione (es. Camera)')
+        self.e_nome.setToolTip('Destinazione della zona selezionata: compare sul disegno, nell\'Excel e nel PDF')
+        self.e_nome.setMaximumWidth(220)
+        self.e_nome.setVisible(False)
+        self.e_nome.editingFinished.connect(self._nome_cambiato)
+        al.addWidget(self.e_nome)
         cl.addWidget(aiuto)
         split.addWidget(cen)
 
@@ -257,6 +272,7 @@ class PaginaRevisione(QWidget):
         self.vista.vertice_spostato.connect(self._vertice_spostato)
         self.vista.vertice_rilasciato.connect(self._vertice_rilasciato)
         self.vista.tasto.connect(self._tasto)
+        self.vista.rettangolo_scena.connect(self._rettangolo)
         self._costruisci_zone()
         self.imposta_modo(MODO_ASSEGNA)
 
@@ -264,16 +280,32 @@ class PaginaRevisione(QWidget):
         """Barra degli strumenti in alto sul disegno e comandi dello zoom in basso a destra."""
         self.galleggiante = QFrame(self.vista)
         self.galleggiante.setObjectName('galleggiante')
-        gl = QHBoxLayout(self.galleggiante)
+        gl = QVBoxLayout(self.galleggiante)
         gl.setContentsMargins(6, 6, 6, 6)
         gl.setSpacing(4)
+        self._riga1, self._riga2 = QHBoxLayout(), QHBoxLayout()
+        for riga in (self._riga1, self._riga2):
+            riga.setSpacing(4)
+            gl.addLayout(riga)
         self.b_assegna = QPushButton('Clic sulle stanze')
+        self.b_assegna.setToolTip('Clic dentro una stanza: la misura e la colora con il colore scelto')
+        self.b_seleziona = QPushButton('Seleziona')
+        self.b_seleziona.setToolTip('Scegli più zone con un clic o con un riquadro')
         self.b_traccia = QPushButton('Traccia a mano')
+        self.b_traccia.setToolTip('Disegna una zona punto per punto')
+        self.b_limite = QPushButton('Limite')
+        self.b_limite.setToolTip('Linea che chiude una stanza aperta: poi la stanza si misura con un clic')
         self.b_dividi = QPushButton('Dividi')
         self.b_dividi.setToolTip('Dividi una zona con una linea di taglio')
-        for b, m in ((self.b_assegna, MODO_ASSEGNA), (self.b_traccia, MODO_TRACCIA), (self.b_dividi, MODO_DIVIDI)):
+        self.bottoni_modo = ((self.b_assegna, MODO_ASSEGNA), (self.b_seleziona, MODO_SELEZIONA),
+                             (self.b_traccia, MODO_TRACCIA), (self.b_limite, MODO_LIMITE),
+                             (self.b_dividi, MODO_DIVIDI))
+        for b, m in self.bottoni_modo:
             b.setCheckable(True)
             b.clicked.connect(lambda c, m=m: self.imposta_modo(m))
+        self.b_squadra = QPushButton('Squadra')
+        self.b_squadra.setCheckable(True)
+        self.b_squadra.setToolTip('Traccia con lati ad angolo retto (anche tenendo premuto Maiusc)')
         self.b_unisci = QPushButton('Unisci')
         self.b_unisci.clicked.connect(self.unisci)
         self.b_cancella = QPushButton('Cancella')
@@ -289,11 +321,13 @@ class PaginaRevisione(QWidget):
         self.b_ripeti.setIcon(S.icona('ripeti'))
         self.b_ripeti.setToolTip('Ripeti (Ctrl+Y)')
         self.b_ripeti.clicked.connect(self.ripeti)
-        for b in (self.b_assegna, self.b_traccia, self.b_dividi, self.b_unisci, self.b_cancella):
-            gl.addWidget(b)
-        gl.addWidget(separatore())
-        gl.addWidget(self.b_annulla)
-        gl.addWidget(self.b_ripeti)
+        # su schermi stretti la barra va su due righe (strumenti sopra, azioni sotto)
+        self._w_modi = [self.b_assegna, self.b_seleziona, self.b_traccia, self.b_limite, self.b_dividi]
+        self._sep_modi = separatore()
+        self._w_azioni = [self.b_unisci, self.b_cancella, self.b_squadra, separatore(),
+                          self.b_annulla, self.b_ripeti]
+        self._due_righe = None
+        self._disponi_barra(False)
         ombra = QGraphicsDropShadowEffect(self.galleggiante)
         ombra.setBlurRadius(18)
         ombra.setOffset(0, 3)
@@ -323,9 +357,26 @@ class PaginaRevisione(QWidget):
             QTimer.singleShot(0, self._posiziona_galleggianti)
         return super().eventFilter(ogg, ev)
 
+    def _disponi_barra(self, due_righe):
+        if due_righe == self._due_righe:
+            return
+        self._due_righe = due_righe
+        for w in self._w_modi:
+            self._riga1.addWidget(w)
+        self._sep_modi.setVisible(not due_righe)
+        if not due_righe:
+            self._riga1.addWidget(self._sep_modi)
+        for w in self._w_azioni:
+            (self._riga2 if due_righe else self._riga1).addWidget(w)
+        if due_righe:
+            self._riga2.addStretch(1)
+
     def _posiziona_galleggianti(self):
         v = self.vista.viewport().geometry()
         g = self.galleggiante
+        larga = sum(w.sizeHint().width() + 4 for w in self._w_modi + self._w_azioni) + 40
+        self._disponi_barra(larga > v.width() - 16)
+        g.layout().activate()
         g.resize(g.sizeHint())
         g.move(v.x() + max(8, (v.width() - g.width()) // 2), v.y() + 14)
         z = self.zoom
@@ -617,6 +668,7 @@ class PaginaRevisione(QWidget):
         if tutto:
             self.vista.disegna_proposte(pl.proposte, self.coperte())
             self.vista.disegna_scala(pl.scala, modificabile=mod)
+            self.vista.disegna_limiti(pl.limiti)
         self.vista.disegna_zone(pl.zone, self.colore_hex, pl.pt_per_m, set(self.selezione))
         sel = self.zona_selezionata()
         self.vista.disegna_vertici(sel if len(self.selezione) == 1 and mod else None)
@@ -646,7 +698,7 @@ class PaginaRevisione(QWidget):
         self.b_conferma.setEnabled(pl.stato != ERRORE)
         self.b_conferma.blockSignals(False)
         mod = self._modificabile(avvisa=False)
-        for w in (self.b_traccia, self.b_dividi, self.b_unisci, self.b_scala, self.s_metri):
+        for w in (self.b_traccia, self.b_limite, self.b_dividi, self.b_unisci, self.b_scala, self.s_metri):
             w.setEnabled(mod)
         self._aggiorna_aiuto()
         r = self.elenco.currentRow()
@@ -711,6 +763,10 @@ class PaginaRevisione(QWidget):
         self.l_totale.setText(testo)
         self._aggiorna_tutte()
         sel = [z for z in (self.pl.zone if self.pl else []) if z.id in self.selezione]
+        self.e_nome.setVisible(len(sel) == 1)
+        self.e_nome.setEnabled(self._modificabile(avvisa=False))
+        if len(sel) == 1 and not self.e_nome.hasFocus():
+            self.e_nome.setText(sel[0].nome)
         if not sel:
             self.l_selezione.setText('')
         else:
@@ -829,19 +885,20 @@ class PaginaRevisione(QWidget):
             self.selezione = []
             if self.pl:
                 self.ridisegna()
-        if modo != MODO_ASSEGNA and self.pl is not None and not self._modificabile():
+        if modo not in (MODO_ASSEGNA, MODO_SELEZIONA) and self.pl is not None and not self._modificabile():
             modo = MODO_ASSEGNA
         self.modo = modo
         self.b_scala.blockSignals(True)
         self.b_scala.setChecked(modo == MODO_SCALA)
         self.b_scala.blockSignals(False)
-        self.vista.setCursor(Qt.CrossCursor if modo != MODO_ASSEGNA else Qt.ArrowCursor)
+        self.vista.setCursor(Qt.CrossCursor if modo not in (MODO_ASSEGNA, MODO_SELEZIONA) else Qt.ArrowCursor)
+        self.vista.modo_rettangolo = modo == MODO_SELEZIONA
         self._modo_cambiato()
 
     def _modo_cambiato(self):
         if not hasattr(self, 'b_assegna'):
             return
-        for b, m in ((self.b_assegna, MODO_ASSEGNA), (self.b_traccia, MODO_TRACCIA), (self.b_dividi, MODO_DIVIDI)):
+        for b, m in self.bottoni_modo:
             b.blockSignals(True)
             b.setChecked(self.modo == m)
             b.blockSignals(False)
@@ -941,10 +998,31 @@ class PaginaRevisione(QWidget):
             if len(self.traccia) >= 3 and self._vicino((x, y), self.traccia[0]):
                 self._fine_traccia()
                 return
+            x, y = self._aggancia(x, y)
             if self.traccia and self._vicino((x, y), self.traccia[-1], 2):
                 return
             self.traccia.append((x, y))
             self.vista.disegna_traccia(self.traccia, colore=self.colore_hex(self.colore))
+            return
+        if self.modo == MODO_LIMITE:
+            if not self._modificabile():
+                return
+            x, y = self._aggancia(x, y)
+            if self.traccia and self._vicino((x, y), self.traccia[-1], 2):
+                return
+            self.traccia.append((x, y))
+            self.vista.disegna_traccia(self.traccia, colore=QColor(COLORE_LIMITE))
+            return
+        if self.modo == MODO_SELEZIONA:
+            z = self.zona_in(x, y)
+            if z is None:
+                if not (mod & (Qt.ControlModifier | Qt.ShiftModifier)):
+                    self.selezione = []
+            elif z.id in self.selezione:
+                self.selezione.remove(z.id)
+            else:
+                self.selezione.append(z.id)
+            self.ridisegna()
             return
         if self.modo == MODO_DIVIDI:
             if self.zona_selezionata() is None:
@@ -954,6 +1032,7 @@ class PaginaRevisione(QWidget):
                     self.ridisegna()
                     self.l_aiuto.setText(AIUTI[MODO_DIVIDI])
                 return
+            x, y = self._aggancia(x, y)
             if self.traccia and self._vicino((x, y), self.traccia[-1], 2):
                 return
             self.traccia.append((x, y))
@@ -975,38 +1054,200 @@ class PaginaRevisione(QWidget):
                 self.selezione = [z.id]
             self.ridisegna()
             return
+        if self.selezione:
+            self.selezione = []
+            self.ridisegna()
         p = self.proposta_in(x, y)
         if p is not None:
             if not self.colore or not self._modificabile():
                 return
-            altre = [z.punti for z in pl.zone]
-            soglia = self._soglia_pt2()
-            anelli = [list(p.punti)]
-            tagliata = False
-            if altre and G.area_coperta(p.punti, altre) >= soglia:
-                # in parte già colorata (es. dopo un'unione): si aggiunge solo la parte libera
-                anelli = G.togli_coperto(p.punti, altre, soglia, self._spessore_pt())
-                tagliata = True
-                if not anelli:
-                    self.l_selezione.setText('Questa stanza è già tutta dentro un\'altra zona.')
-                    return
-            pl.memorizza()
-            for a in anelli:
-                pl.zone.append(Zona(self.colore, a, origine=p.tipo))
-            self.selezione = []
-            self._dopo_modifica(tutto=True)
-            if tagliata:
-                self.l_selezione.setText('Una parte della stanza era già in un\'altra zona: '
-                                         'è stata aggiunta solo la parte libera.')
+            self._aggiungi_stanza([list(p.punti)], p.tipo, p.nome or pl.nome_per(p.punti))
             return
-        if self.selezione:
-            self.selezione = []
-            self.ridisegna()
+        # nessuna stanza proposta qui: si misura lo spazio chiuso attorno al clic
+        if not self.colore or not self._modificabile(avvisa=False):
+            return
+        anelli, errore = self._vano_cliccato(x, y)
+        if errore:
+            self.l_selezione.setText(errore)
+            return
+        self._aggiungi_stanza(anelli, 'vano', pl.nome_per(anelli[0]) if anelli else '')
+
+    def _aggiungi_stanza(self, anelli_stanza, origine, nome=''):
+        """Nuove zone del colore scelto; la parte già dentro altre zone non si aggiunge."""
+        pl = self.pl
+        altre = [z.punti for z in pl.zone]
+        soglia = self._soglia_pt2()
+        anelli, tagliata = [], False
+        for a in anelli_stanza:
+            if altre and G.area_coperta(a, altre) >= soglia:
+                # in parte già colorata (es. dopo un'unione): si aggiunge solo la parte libera
+                anelli += G.togli_coperto(a, altre, soglia, self._spessore_pt())
+                tagliata = True
+            else:
+                anelli.append(list(a))
+        if not anelli:
+            self.l_selezione.setText('Questa stanza è già tutta dentro un\'altra zona.')
+            return
+        pl.memorizza()
+        for a in anelli:
+            pl.zone.append(Zona(self.colore, a, origine=origine, nome=nome))
+        self.selezione = []
+        self._dopo_modifica(tutto=True)
+        if tagliata:
+            self.l_selezione.setText('Una parte della stanza era già in un\'altra zona: '
+                                     'è stata aggiunta solo la parte libera.')
+
+    # ---- muri della pagina per il clic dentro le stanze (calcolati una volta e tenuti)
+    def _immagine_analisi(self, pl):
+        k = pl.chiave
+        if k not in self._cache_img:
+            if len(self._cache_img) > 2:
+                self._cache_img.pop(next(iter(self._cache_img)))
+            self._cache_img[k] = P.scansione(self.progetto.percorso_pdf(pl), pl.pagina)
+        return self._cache_img[k]
+
+    def _ppm_analisi(self, pl):
+        return pl.pt_per_m * P.K if pl.pt_per_m else E.PPM_PROVVISORIO
+
+    def _muri(self, pl):
+        chiave = (pl.chiave, round(self._ppm_analisi(pl), 3), repr(pl.limiti))
+        if self._cache_muri.get('chiave') != chiave:
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                img = self._immagine_analisi(pl)
+                self._cache_muri = {'chiave': chiave,
+                                    'muri': E.muri_pagina(img, self._ppm_analisi(pl), pl.limiti)}
+            finally:
+                QApplication.restoreOverrideCursor()
+        return self._cache_muri['muri']
+
+    def _vano_cliccato(self, x, y):
+        try:
+            muri = self._muri(self.pl)
+        except Exception:
+            return [], 'Non riesco a leggere il disegno di questa pagina: traccia la zona a mano.'
+        return E.vano_da_punto(muri, self._ppm_analisi(self.pl), x, y)
+
+    def _ricalcola_proposte(self):
+        """Dopo un limite: le stanze tratteggiate tengono conto delle nuove linee."""
+        pl = self.pl
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            img = self._immagine_analisi(pl)
+            proposte, _ = E.proposte_da_scansione(img, self._ppm_analisi(pl), pl.limiti)
+            for p in proposte:
+                p.nome = O.nome_per_anelli(p.punti, pl.etichette)
+            pl.proposte = proposte
+        except Exception:
+            pass        # il disegno non si legge: restano le proposte di prima
+        finally:
+            QApplication.restoreOverrideCursor()
+
+    # ---- squadra: lati paralleli o perpendicolari al lato precedente
+    def _squadra(self):
+        maiusc = bool(QApplication.keyboardModifiers() & Qt.ShiftModifier)
+        return self.b_squadra.isChecked() != maiusc
+
+    def _aggancia(self, x, y):
+        if not self.traccia or not self._squadra():
+            return x, y
+        ax, ay = self.traccia[-1]
+        if len(self.traccia) >= 2:
+            bx, by = self.traccia[-2]
+            ux, uy = ax - bx, ay - by
+        else:
+            ux, uy = 1.0, 0.0
+        n = math.hypot(ux, uy) or 1.0
+        ux, uy = ux / n, uy / n
+        vx, vy = x - ax, y - ay
+        lungo, traverso = vx * ux + vy * uy, -vx * uy + vy * ux
+        if abs(lungo) >= abs(traverso):
+            return ax + lungo * ux, ay + lungo * uy
+        return ax - traverso * uy, ay + traverso * ux
+
+    def _chiudi_in_squadra(self, pts):
+        """Ultimo punto spostato perché anche l'ultimo lato sia ad angolo retto con il primo."""
+        if len(pts) < 4 or not self._squadra():
+            return pts
+        (fx, fy), (sx, sy), (px, py), (lx, ly) = pts[0], pts[1], pts[-2], pts[-1]
+        dx, dy = lx - px, ly - py                     # direzione dell'ultimo lato
+        ex, ey = -(sy - fy), sx - fx                  # perpendicolare al primo lato, dal primo punto
+        det = dx * ey - dy * ex
+        if abs(det) < 1e-9:
+            return pts
+        t = ((fx - px) * ey - (fy - py) * ex) / det
+        q = (px + t * dx, py + t * dy)
+        if math.dist(q, (lx, ly)) <= self.vista.raggio_scena(30):
+            pts = pts[:-1] + [q]
+        return pts
+
+    def _testo_lato(self, a, b):
+        ppm = self.pl.pt_per_m if self.pl else 0
+        if not ppm:
+            return ''
+        return f'Lato: {math.dist(a, b) / ppm:.2f} m'.replace('.', ',')
+
+    def _rettangolo(self, r, mod):
+        if self.pl is None or self.modo != MODO_SELEZIONA:
+            return
+        q = G.a_geometria([(r.left(), r.top()), (r.right(), r.top()), (r.right(), r.bottom()),
+                           (r.left(), r.bottom())])
+        dentro = [z.id for z in self.pl.zone if G.a_geometria(z.punti).intersects(q)]
+        if mod & (Qt.ControlModifier | Qt.ShiftModifier):
+            self.selezione += [i for i in dentro if i not in self.selezione]
+        else:
+            self.selezione = dentro
+        self.ridisegna()
+
+    def _nome_cambiato(self):
+        z = self.zona_selezionata()
+        t = self.e_nome.text().strip()
+        if z is None or t == z.nome or not self._modificabile(avvisa=False):
+            return
+        self.pl.memorizza()
+        z.nome = t
+        self._dopo_modifica()
+
+    # ---- limiti
+    def _fine_limite(self):
+        pts = list(self.traccia)
+        while len(pts) >= 2 and self._vicino(pts[-1], pts[-2], 3):
+            pts.pop()
+        self.annulla_traccia()
+        if len(pts) < 2 or not self._modificabile():
+            return
+        # le estremità si allungano di poco: chi si ferma appena prima del muro chiude lo stesso
+        d = self.vista.raggio_scena(6)
+        for i, j in ((0, 1), (-1, -2)):
+            (x0, y0), (x1, y1) = pts[i], pts[j]
+            n = math.hypot(x0 - x1, y0 - y1) or 1.0
+            pts[i] = (x0 + (x0 - x1) / n * d, y0 + (y0 - y1) / n * d)
+        self.pl.memorizza()
+        self.pl.limiti.append(pts)
+        self._ricalcola_proposte()
+        self._dopo_modifica(tutto=True)
+        self.l_selezione.setText('Limite aggiunto: ora clicca la stanza per misurarla.')
+
+    def _togli_limite(self, x, y):
+        pl = self.pl
+        if not pl.limiti or not self._modificabile():
+            return
+        r = self.vista.raggio_scena(8)
+        for i, linea in enumerate(pl.limiti):
+            if len(linea) >= 2 and G.LineString(linea).distance(G.Point(x, y)) <= r:
+                pl.memorizza()
+                del pl.limiti[i]
+                self._ricalcola_proposte()
+                self._dopo_modifica(tutto=True)
+                self.l_selezione.setText('Limite tolto.')
+                return
 
     def _doppio_clic(self, p):
         x, y = p.x(), p.y()
         if self.modo == MODO_TRACCIA:
             self._fine_traccia()
+        elif self.modo == MODO_LIMITE:
+            self._fine_limite()
         elif self.modo == MODO_DIVIDI:
             self._fine_divisione()
         elif self.modo == MODO_ASSEGNA:
@@ -1037,6 +1278,12 @@ class PaginaRevisione(QWidget):
         if self.modo == MODO_DIVIDI:
             self._fine_divisione()
             return
+        if self.modo == MODO_LIMITE:
+            if len(self.traccia) >= 2:
+                self._fine_limite()
+            elif not self.traccia:
+                self._togli_limite(x, y)
+            return
         z = self.zona_selezionata()
         if z is None or not self._modificabile(avvisa=False):
             return
@@ -1056,6 +1303,7 @@ class PaginaRevisione(QWidget):
         # il doppio clic aggiunge anche un punto: togli i doppioni finali
         while len(pts) >= 2 and self._vicino(pts[-1], pts[-2], 3):
             pts.pop()
+        pts = self._chiudi_in_squadra(pts)
         self.annulla_traccia()
         if len(pts) < 3 or G.area_anello(pts) < 1 or not self._modificabile():
             return
@@ -1083,9 +1331,9 @@ class PaginaRevisione(QWidget):
                         zone.append(z)
                         continue
                     for k, parte in enumerate(G.togli_coperto(z.punti, anelli, soglia, self._spessore_pt())):
-                        zone.append(Zona(z.colore, parte, z.id if k == 0 else nuovo_id(), z.origine))
+                        zone.append(Zona(z.colore, parte, z.id if k == 0 else nuovo_id(), z.origine, z.nome))
         pl.memorizza()
-        pl.zone = zone + [Zona(self.colore, a, origine='mano') for a in anelli]
+        pl.zone = zone + [Zona(self.colore, a, origine='mano', nome=pl.nome_per(a)) for a in anelli]
         self.selezione = [i for i in self.selezione if any(z.id == i for z in pl.zone)]
         self._dopo_modifica(tutto=True)
 
@@ -1131,7 +1379,7 @@ class PaginaRevisione(QWidget):
             return
         self.pl.memorizza()
         i = self.pl.zone.index(z)
-        nuove = [Zona(z.colore, a, origine='divisione') for a in parti]
+        nuove = [Zona(z.colore, a, origine='divisione', nome=self.pl.nome_per(a) or z.nome) for a in parti]
         self.pl.zone[i:i + 1] = nuove
         self.selezione = []
         self.imposta_modo(MODO_ASSEGNA)
@@ -1177,9 +1425,16 @@ class PaginaRevisione(QWidget):
             pos = min(pl.zone.index(z) for z in vecchie)
             pl.zone = [z for z in pl.zone if z.id not in ids]
             aggiunte = []
+            nomi = []
+            for z in vecchie:
+                for n in (z.nome or '').split(' + '):
+                    if n and n not in nomi:
+                        nomi.append(n)
             for a in nuove:
                 for b in (G.sottrai(a, altre) if altre else [a]):     # mai sovrapporsi ad altre zone
-                    aggiunte.append(Zona(colore, b, origine='unione'))
+                    nome = ' + '.join(n for n in nomi if n in pl.nome_per(b).split(' + ')) or \
+                        (' + '.join(nomi) if len(nuove) == 1 else pl.nome_per(b))
+                    aggiunte.append(Zona(colore, b, origine='unione', nome=nome))
             pl.zone[pos:pos] = aggiunte
             self.selezione = [z.id for z in aggiunte]
         self._dopo_modifica(tutto=True)
@@ -1193,13 +1448,19 @@ class PaginaRevisione(QWidget):
         self._dopo_modifica(tutto=True)
 
     def annulla(self):
+        prima = repr(self.pl.limiti) if self.pl else ''
         if self.pl and self.pl.storia and self._modificabile() and self.pl.annulla():
+            if repr(self.pl.limiti) != prima:
+                self._ricalcola_proposte()
             self.selezione = [i for i in self.selezione if any(z.id == i for z in self.pl.zone)]
             self._ricalcola_stato()
             self._dopo_modifica(tutto=True)
 
     def ripeti(self):
+        prima = repr(self.pl.limiti) if self.pl else ''
         if self.pl and self.pl.futuro and self._modificabile() and self.pl.ripeti():
+            if repr(self.pl.limiti) != prima:
+                self._ricalcola_proposte()
             self.selezione = [i for i in self.selezione if any(z.id == i for z in self.pl.zone)]
             self._ricalcola_stato()
             self._dopo_modifica(tutto=True)
@@ -1207,8 +1468,12 @@ class PaginaRevisione(QWidget):
     def _movimento(self, p):
         if not self.traccia:
             return
-        c = {MODO_SCALA: QColor('#e0002a'), MODO_DIVIDI: QColor('#d00000')}.get(self.modo, self.colore_hex(self.colore))
-        self.vista.disegna_traccia(self.traccia, colore=c, cursore=(p.x(), p.y()))
+        c = {MODO_SCALA: QColor('#e0002a'), MODO_DIVIDI: QColor('#d00000'),
+             MODO_LIMITE: QColor(COLORE_LIMITE)}.get(self.modo, self.colore_hex(self.colore))
+        q = (p.x(), p.y()) if self.modo == MODO_SCALA else self._aggancia(p.x(), p.y())
+        self.vista.disegna_traccia(self.traccia, colore=c, cursore=q)
+        if self.modo in (MODO_TRACCIA, MODO_LIMITE, MODO_DIVIDI):
+            self.l_selezione.setText(self._testo_lato(self.traccia[-1], q))
 
     def _vertice_spostato(self, i, pos):
         z = self.zona_selezionata()
@@ -1239,6 +1504,8 @@ class PaginaRevisione(QWidget):
         elif k in (Qt.Key_Return, Qt.Key_Enter):
             if self.modo == MODO_TRACCIA:
                 self._fine_traccia()
+            elif self.modo == MODO_LIMITE:
+                self._fine_limite()
             elif self.modo == MODO_DIVIDI:
                 self._fine_divisione()
         elif k == Qt.Key_Backspace and self.traccia:

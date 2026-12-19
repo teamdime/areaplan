@@ -45,7 +45,7 @@ class Elaborazione(QThread):
     finito = Signal(bool)                            # True se interrotto
 
     def __init__(self, lavori, parent=None):
-        """lavori: lista di (chiave, percorso, pagina, nome)."""
+        """lavori: lista di (chiave, percorso, pagina, nome[, limiti tracciati a mano])."""
         super().__init__(parent)
         self.lavori = lavori
         self._stop = False
@@ -55,13 +55,13 @@ class Elaborazione(QThread):
 
     def run(self):
         tot = len(self.lavori)
-        for k, (chiave, percorso, pagina, nome) in enumerate(self.lavori):
+        for k, (chiave, percorso, pagina, nome, *resto) in enumerate(self.lavori):
             if self._stop:
                 self.finito.emit(True)
                 return
             self.avanzamento.emit(k, tot, nome)
             try:
-                r = E.analizza_pagina(percorso, pagina)
+                r = E.analizza_pagina(percorso, pagina, limiti=resto[0] if resto else ())
                 self.risultato.emit(chiave, r)
             except P.ErrorePDF as e:
                 self.errore.emit(chiave, str(e))
