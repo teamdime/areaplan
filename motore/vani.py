@@ -14,6 +14,8 @@ from dataclasses import dataclass
 import numpy as np
 import cv2
 
+from . import aperture as A
+
 # soglie (in metri reali, salvo dove indicato in pixel a 200 dpi, cioè su carta)
 MIN_M2 = 0.25          # sotto questa superficie non è un vano
 SOGLIA_PICCOLO = 1.0   # sotto questa è segnalato come 'piccolo'
@@ -67,11 +69,52 @@ def _riempi_buchi_piccoli(m, max_px):
     return m[1:-1, 1:-1]
 
 
-def trova_vani(img, ppm):
-    """img: scansione in grigi; ppm: pixel per metro. Restituisce (vani, info)."""
+def muri_e_confini(img, ppm, limiti=(), porte=True):
+    """Maschera dei muri usata per trovare i vani: inchiostro senza testo, più le linee
+    tracciate dall'utente (limiti, in pixel) e le chiusure dei varchi delle porte."""
     ink = (img < 128).astype(np.uint8)
-    H, W = ink.shape
-    muri, testo = separa_testo(ink)
+    muri, _ = separa_testo(ink)
+    for linea in limiti:
+        pts = np.round(np.asarray(linea, np.float64)).astype(np.int32)
+        if len(pts) >= 2:
+            cv2.polylines(muri, [pts], False, 1, 2, lineType=cv2.LINE_8)
+    if porte:
+        muri |= A.dividi_strettoie((1 - muri).astype(np.uint8), ppm)
+    return muri
+
+
+def simboli_circolari(ink, dpi=200):
+    """Riquadri (x0, y0, x1, y1) dei simboli rotondi, come la rosa dei venti (Nord): un
+    cerchio di 8-45 mm sulla carta. I vani che stanno dentro non sono stanze."""
+    mm = dpi / 25.4
+    n, l, st, _ = cv2.connectedComponentsWithStats(ink, connectivity=8)
+    out = []
+    for i in range(1, n):
+        x, y, w, h, a = st[i]
+        if not (8 * mm <= max(w, h) <= 45 * mm) or min(w, h) < 0.8 * max(w, h):
+            continue
+        m = (l[y:y + h, x:x + w] == i).astype(np.uint8)
+        cs, _ = cv2.findContours(np.pad(m, 1), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        if not cs:
+            continue
+        c = max(cs, key=cv2.contourArea)
+        _, r = cv2.minEnclosingCircle(c)
+        if r > 0 and cv2.contourArea(c) / (np.pi * r * r) >= 0.8:
+            out.append((int(x), int(y), int(x + w), int(y + h)))
+    return out
+
+
+def _dentro_simbolo(x, y, w, h, simboli, margine=2):
+    return any(x >= a - margine and y >= b - margine and x + w <= c + margine and y + h <= d + margine
+               for a, b, c, d in simboli)
+
+
+def trova_vani(img, ppm, limiti=(), porte=True):
+    """img: scansione in grigi; ppm: pixel per metro; limiti: linee tracciate dall'utente
+    (liste di punti in pixel) che fanno da muro. Restituisce (vani, info)."""
+    H, W = img.shape
+    simboli = simboli_circolari((img < 128).astype(np.uint8))
+    muri = muri_e_confini(img, ppm, limiti, porte)
     libero = (1 - muri).astype(np.uint8)
     n, lab, st, _ = cv2.connectedComponentsWithStats(libero, connectivity=4)
     m2 = st[:, 4] / ppm ** 2
@@ -138,6 +181,8 @@ def trova_vani(img, ppm):
             area = m.sum() / ppm ** 2
             if area < SCALA_MIN_M2 or m.sum() < 0.45 * w * h or min(w, h) / ppm < 0.8:
                 continue
+            if _dentro_simbolo(x, y, w, h, simboli):
+                continue
             if esterno >= 0 and _frazione_attorno(m, x, y, lab, esterno) > 0.4:
                 continue        # rosa dei venti, scale esterne, retini fuori dall'edificio
             # i gradini coprono il vano: le linee interne sono ormai dentro la maschera
@@ -154,6 +199,9 @@ def trova_vani(img, ppm):
         if largh(i) < MIN_LARGH:
             continue
         x, y, w, h, _ = st[i]
+        if _dentro_simbolo(x, y, w, h, simboli):
+            info['simboli'] = info.get('simboli', 0) + 1
+            continue
         m = (lab[y:y + h, x:x + w] == i).astype(np.uint8)
         m = _riempi_buchi_piccoli(m, RIEMPI_PILASTRI_M2 * ppm ** 2)
         tipo = 'piccolo' if m2[i] < SOGLIA_PICCOLO else 'vano'

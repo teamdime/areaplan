@@ -159,6 +159,23 @@ def _scansione_da_immagini(pg, W, H, bx0=0.0, by1=None):
     return out
 
 
+VETTORIALE_MIN_INCHIOSTRO = 0.004   # sotto questa frazione di inchiostro le immagini non sono il disegno
+SOGLIA_VETTORIALE = 215             # grigio sotto il quale una linea vettoriale è inchiostro
+
+
+def disegno_vettoriale(pg):
+    """Pagina vettoriale (CAD) disegnata senza sfumature: le linee sottili, che con la
+    sfumatura diventano grigio chiaro e sparirebbero, restano nere e continue."""
+    # le scritte (testo vero del PDF) non sono muri: si tolgono prima di disegnare
+    testi = [o for o in pg.get_objects(max_depth=1) if o.type == pdfium_raw.FPDF_PAGEOBJ_TEXT]
+    for o in testi:
+        pg.remove_obj(o)
+    img = pg.render(scale=K, grayscale=True, draw_annots=False, may_draw_forms=False,
+                    no_smoothpath=True, no_smoothtext=True, no_smoothimage=True)
+    a = np.array(img.to_pil().convert('L'))
+    return np.where(a < SOGLIA_VETTORIALE, 0, 255).astype(np.uint8)
+
+
 def scansione(path, i):
     """Solo il disegno scansionato (senza timbri e linee aggiunte dal catasto),
     in scala di grigi a 200 dpi nelle coordinate pagina.
@@ -176,8 +193,10 @@ def scansione(path, i):
             except Exception:
                 bx0, by1 = 0.0, H
             out = _scansione_da_immagini(pg, W, H, bx0, by1)
+            if out is not None and (out < 200).sum() < VETTORIALE_MIN_INCHIOSTRO * out.size:
+                out = None              # immagini quasi vuote (loghi, timbri): disegno vettoriale
             if out is None:
-                out = np.array(pg.render(scale=K, grayscale=True).to_pil().convert('L'))
+                out = disegno_vettoriale(pg)
             elif rot:
                 out = np.ascontiguousarray(np.rot90(out, {90: -1, 180: 2, 270: 1}[rot]))
             pg.close()

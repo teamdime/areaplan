@@ -7,6 +7,9 @@ from . import pdf as P
 from . import vani as V
 from . import geometria as G
 
+import cv2
+import numpy as np
+
 PRONTA = 'Pronta'
 DA_CONTROLLARE = 'Da controllare'
 CONFERMATA = 'Confermata'
@@ -41,8 +44,13 @@ class Risultato:
     hash: str = ''         # del contenuto (vedi pdf.hash_file)
 
 
-def proposte_da_scansione(img, ppm):
-    vani, info = V.trova_vani(img, ppm)
+def limiti_in_pixel(limiti):
+    """Linee di confine tracciate a mano (punti pagina) -> pixel di analisi."""
+    return [[(x * P.K, y * P.K) for x, y in linea] for linea in (limiti or []) if len(linea) >= 2]
+
+
+def proposte_da_scansione(img, ppm, limiti=()):
+    vani, info = V.trova_vani(img, ppm, limiti_in_pixel(limiti))
     out = []
     for v in vani:
         for anello in G.maschera_a_anelli(v.maschera, v.x, v.y, P.K):
@@ -50,7 +58,48 @@ def proposte_da_scansione(img, ppm):
     return out, info
 
 
-def analizza_pagina(path, i, scala_nota=None):
+VANO_TROPPO_GRANDE = 0.35     # frazione del foglio oltre la quale lo spazio è l'esterno
+
+
+def muri_pagina(img, ppm, limiti=()):
+    """Maschera dei muri per il clic sulle stanze (porte chiuse e limiti compresi)."""
+    return V.muri_e_confini(img, ppm, limiti_in_pixel(limiti))
+
+
+def vano_da_punto(muri, ppm, x, y):
+    """Lo spazio chiuso che contiene il punto (x, y in punti pagina).
+    Restituisce (anelli in punti pagina, messaggio di errore o '')."""
+    H, W = muri.shape
+    px, py = int(x * P.K), int(y * P.K)
+    if not (0 <= px < W and 0 <= py < H):
+        return [], 'Il punto è fuori dal disegno.'
+    libero = (1 - muri).astype(np.uint8)
+    if not libero[py, px]:
+        # clic su una linea: si prende il punto libero più vicino
+        r = 6
+        y0, y1, x0, x1 = max(0, py - r), min(H, py + r + 1), max(0, px - r), min(W, px + r + 1)
+        ys, xs = np.nonzero(libero[y0:y1, x0:x1])
+        if not len(xs):
+            return [], 'Hai cliccato su un muro: clicca dentro la stanza.'
+        k = int(np.argmin((xs + x0 - px) ** 2 + (ys + y0 - py) ** 2))
+        px, py = int(xs[k] + x0), int(ys[k] + y0)
+    # riempimento dal punto (come il «Vano da punto» del programma precedente)
+    m = np.zeros((H + 2, W + 2), np.uint8)
+    _, _, _, (bx, by, bw, bh) = cv2.floodFill(libero.copy(), m, (px, py), 2, flags=4 | (1 << 8))
+    if bx <= 0 or by <= 0 or bx + bw >= W or by + bh >= H:
+        return [], ('Lo spazio non è chiuso: arriva fino al bordo del foglio. '
+                    'Chiudi l\'apertura con «Limite» e clicca di nuovo.')
+    regione = m[by + 1:by + bh + 1, bx + 1:bx + bw + 1]
+    if regione.sum() > VANO_TROPPO_GRANDE * W * H:
+        return [], ('Lo spazio è troppo grande: sembra l\'esterno dell\'edificio. '
+                    'Chiudi l\'apertura con «Limite» e clicca di nuovo.')
+    if regione.sum() < 0.05 * ppm * ppm:
+        return [], 'Lo spazio è troppo piccolo per essere una stanza.'
+    regione = V._riempi_buchi_piccoli(regione, V.RIEMPI_PILASTRI_M2 * ppm ** 2)
+    return G.maschera_a_anelli(regione, bx, by, P.K), ''
+
+
+def analizza_pagina(path, i, scala_nota=None, limiti=()):
     """Analizza la pagina i del PDF. Solleva ErrorePDF per errori di lettura."""
     try:
         impronta, contenuto = P.impronta_file(path), P.hash_file(path)
@@ -69,7 +118,7 @@ def analizza_pagina(path, i, scala_nota=None):
             motivi.append('Scala insolita (1:%d): controlla i due punti' % round(r))
     ppm = scala.pt_per_m * P.K if scala is not None else PPM_PROVVISORIO
     img = P.scansione(path, i)
-    proposte, info = proposte_da_scansione(img, ppm)
+    proposte, info = proposte_da_scansione(img, ppm, limiti)
     stanze = [p for p in proposte if p.tipo in ('vano', 'scala')]
     if not stanze:
         motivi.append('Nessun vano trovato: traccia le zone a mano')
