@@ -185,6 +185,11 @@ def scansione(path, i):
     """Solo il disegno scansionato (senza timbri e linee aggiunte dal catasto),
     in scala di grigi a 200 dpi nelle coordinate pagina.
     Se il PDF non contiene immagini (disegno vettoriale) usa la pagina intera."""
+    return scansione_e_tipo(path, i)[0]
+
+
+def scansione_e_tipo(path, i):
+    """(immagine come scansione(), True se il disegno è vettoriale)."""
     with PDFIUM_LOCK:
         doc = apri(path)
         try:
@@ -200,12 +205,13 @@ def scansione(path, i):
             out = _scansione_da_immagini(pg, W, H, bx0, by1)
             if out is not None and (out < 200).sum() < VETTORIALE_MIN_INCHIOSTRO * out.size:
                 out = None              # immagini quasi vuote (loghi, timbri): disegno vettoriale
-            if out is None:
+            vettoriale = out is None
+            if vettoriale:
                 out = disegno_vettoriale(pg)
             elif rot:
                 out = np.ascontiguousarray(np.rot90(out, {90: -1, 180: 2, 270: 1}[rot]))
             pg.close()
-            return out
+            return out, vettoriale
         finally:
             doc.close()
 

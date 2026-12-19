@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from . import pdf as P
 from . import vani as V
 from . import geometria as G
+from . import ocr as O
 
 import cv2
 import numpy as np
@@ -23,13 +24,17 @@ PPM_PROVVISORIO = 15.748  # 1:500, usato solo per trovare i vani se manca la sca
 class Proposta:
     punti: list            # anello in punti PDF
     tipo: str = 'vano'      # vano | scala | piccolo | cortile
+    nome: str = ''          # destinazione letta sulla planimetria (Camera, Bagno, …)
 
     def to_dict(self):
-        return {'punti': [[round(x, 3), round(y, 3)] for x, y in self.punti], 'tipo': self.tipo}
+        d = {'punti': [[round(x, 3), round(y, 3)] for x, y in self.punti], 'tipo': self.tipo}
+        if self.nome:
+            d['nome'] = self.nome
+        return d
 
     @classmethod
     def from_dict(cls, d):
-        return cls([tuple(p) for p in d['punti']], d.get('tipo', 'vano'))
+        return cls([tuple(p) for p in d['punti']], d.get('tipo', 'vano'), str(d.get('nome', '')))
 
 
 @dataclass
@@ -42,6 +47,7 @@ class Risultato:
     motivi: list = field(default_factory=list)
     impronta: str = ''     # del file al momento dell'analisi (vedi pdf.impronta_file)
     hash: str = ''         # del contenuto (vedi pdf.hash_file)
+    etichette: list = field(default_factory=list)   # destinazioni scritte (ocr.Etichetta)
 
 
 def limiti_in_pixel(limiti):
@@ -49,8 +55,8 @@ def limiti_in_pixel(limiti):
     return [[(x * P.K, y * P.K) for x, y in linea] for linea in (limiti or []) if len(linea) >= 2]
 
 
-def proposte_da_scansione(img, ppm, limiti=()):
-    vani, info = V.trova_vani(img, ppm, limiti_in_pixel(limiti))
+def proposte_da_scansione(img, ppm, limiti=(), scritte=()):
+    vani, info = V.trova_vani(img, ppm, limiti_in_pixel(limiti), scritte=scritte)
     out = []
     for v in vani:
         for anello in G.maschera_a_anelli(v.maschera, v.x, v.y, P.K):
@@ -61,9 +67,9 @@ def proposte_da_scansione(img, ppm, limiti=()):
 VANO_TROPPO_GRANDE = 0.35     # frazione del foglio oltre la quale lo spazio è l'esterno
 
 
-def muri_pagina(img, ppm, limiti=()):
+def muri_pagina(img, ppm, limiti=(), scritte=()):
     """Maschera dei muri per il clic sulle stanze (porte chiuse e limiti compresi)."""
-    return V.muri_e_confini(img, ppm, limiti_in_pixel(limiti))
+    return V.muri_e_confini(img, ppm, limiti_in_pixel(limiti), scritte=scritte)
 
 
 def vano_da_punto(muri, ppm, x, y):
@@ -99,7 +105,7 @@ def vano_da_punto(muri, ppm, x, y):
     return G.maschera_a_anelli(regione, bx, by, P.K), ''
 
 
-def analizza_pagina(path, i, scala_nota=None, limiti=()):
+def analizza_pagina(path, i, scala_nota=None, limiti=(), leggi_scritte=True):
     """Analizza la pagina i del PDF. Solleva ErrorePDF per errori di lettura."""
     try:
         impronta, contenuto = P.impronta_file(path), P.hash_file(path)
@@ -117,10 +123,13 @@ def analizza_pagina(path, i, scala_nota=None, limiti=()):
         if P.scala_comune(r) is None:
             motivi.append('Scala insolita (1:%d): controlla i due punti' % round(r))
     ppm = scala.pt_per_m * P.K if scala is not None else PPM_PROVVISORIO
-    img = P.scansione(path, i)
-    proposte, info = proposte_da_scansione(img, ppm, limiti)
+    img, vettoriale = P.scansione_e_tipo(path, i)
+    etichette, scritte = (O.etichette_pagina(path, i, img, vettoriale) if leggi_scritte else ([], []))
+    proposte, info = proposte_da_scansione(img, ppm, limiti, scritte)
+    for p in proposte:
+        p.nome = O.nome_per_anelli(p.punti, etichette)
     stanze = [p for p in proposte if p.tipo in ('vano', 'scala')]
     if not stanze:
         motivi.append('Nessun vano trovato: traccia le zone a mano')
     stato = DA_CONTROLLARE if motivi else PRONTA
-    return Risultato(W, H, scala, proposte, stato, motivi, impronta, contenuto)
+    return Risultato(W, H, scala, proposte, stato, motivi, impronta, contenuto, etichette)

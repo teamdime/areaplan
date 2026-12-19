@@ -19,6 +19,7 @@ from .pdf import (Scala, scala_comune, impronta_file, hash_file, impronte_compat
                   dimensione_da_impronta)
 from .elabora import Proposta, PRONTA, DA_CONTROLLARE, CONFERMATA, ERRORE  # noqa: F401
 from . import geometria as G
+from . import ocr as O
 
 VERSIONE = 1
 CARTELLA_MISURE = 'Misure AreaPlan'          # cartella di esportazione proposta, dentro quella dei PDF
@@ -138,18 +139,22 @@ class Zona:
     punti: list                 # anello in punti PDF (coordinate pagina)
     id: str = field(default_factory=nuovo_id)
     origine: str = 'vano'       # vano | mano | unione | divisione
+    nome: str = ''              # destinazione (letta sulla planimetria o scritta a mano)
 
     def area_m2(self, pt_per_m):
         return G.area_m2(self.punti, pt_per_m)
 
     def to_dict(self):
-        return {'id': self.id, 'colore': self.colore, 'origine': self.origine,
-                'punti': [[round(x, 3), round(y, 3)] for x, y in self.punti]}
+        d = {'id': self.id, 'colore': self.colore, 'origine': self.origine,
+             'punti': [[round(x, 3), round(y, 3)] for x, y in self.punti]}
+        if self.nome:
+            d['nome'] = self.nome
+        return d
 
     @classmethod
     def from_dict(cls, d):
         return cls(d['colore'], [tuple(p) for p in d['punti']], d.get('id') or nuovo_id(),
-                   d.get('origine', 'vano'))
+                   d.get('origine', 'vano'), str(d.get('nome', '')))
 
 
 @dataclass
@@ -166,6 +171,8 @@ class Planimetria:
     altezza: float = 0.0
     impronta: str = ''          # dimensione e ora di modifica del PDF
     hash: str = ''              # impronta del contenuto del PDF
+    etichette: list = field(default_factory=list)   # destinazioni scritte (ocr.Etichetta)
+    limiti: list = field(default_factory=list)      # linee di confine tracciate a mano
     storia: list = field(default_factory=list, repr=False)     # annulla
     futuro: list = field(default_factory=list, repr=False)     # ripeti
 
@@ -229,11 +236,17 @@ class Planimetria:
     # ---------------------------------------------- annulla / ripeti
     def _istantanea(self):
         return {'zone': [z.to_dict() for z in self.zone],
-                'scala': self.scala.to_dict() if self.scala else None}
+                'scala': self.scala.to_dict() if self.scala else None,
+                'limiti': [list(l) for l in self.limiti]}
 
     def _ripristina(self, s):
         self.zone = [Zona.from_dict(z) for z in s['zone']]
         self.scala = Scala.from_dict(s['scala'])
+        self.limiti = [[tuple(p) for p in l] for l in s.get('limiti', [])]
+
+    def nome_per(self, punti):
+        """Destinazioni scritte dentro un contorno (per le zone tracciate o unite)."""
+        return O.nome_per_anelli(punti, self.etichette)
 
     def memorizza(self):
         """Da chiamare PRIMA di ogni modifica."""
@@ -263,7 +276,8 @@ class Planimetria:
                 'proposte': [p.to_dict() for p in self.proposte],
                 'zone': [z.to_dict() for z in self.zone],
                 'larghezza': self.larghezza, 'altezza': self.altezza, 'impronta': self.impronta,
-                'hash': self.hash}
+                'hash': self.hash, 'etichette': [e.to_dict() for e in self.etichette],
+                'limiti': [[[round(x, 3), round(y, 3)] for x, y in l] for l in self.limiti]}
 
     @classmethod
     def from_dict(cls, d):
@@ -271,7 +285,9 @@ class Planimetria:
                    list(d.get('motivi', [])), Scala.from_dict(d.get('scala')),
                    [Proposta.from_dict(p) for p in d.get('proposte', [])],
                    [Zona.from_dict(z) for z in d.get('zone', [])],
-                   d.get('larghezza', 0.0), d.get('altezza', 0.0), d.get('impronta', ''), d.get('hash', ''))
+                   d.get('larghezza', 0.0), d.get('altezza', 0.0), d.get('impronta', ''), d.get('hash', ''),
+                   [O.Etichetta.from_dict(e) for e in d.get('etichette', [])],
+                   [[tuple(p) for p in l] for l in d.get('limiti', [])])
 
 
 def _motivo_di_scala(m):
@@ -542,6 +558,7 @@ class Progetto:
         file_cambiato = MSG_FILE_CAMBIATO in pl.motivi
         pl.stato, pl.motivi = r.stato, list(r.motivi)
         pl.scala, pl.proposte = r.scala, list(r.proposte)
+        pl.etichette = list(getattr(r, 'etichette', []) or [])
         pl.larghezza, pl.altezza = r.larghezza, r.altezza
         pl.impronta = getattr(r, 'impronta', '') or pl.impronta
         pl.hash = getattr(r, 'hash', '') or pl.hash

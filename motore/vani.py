@@ -69,11 +69,13 @@ def _riempi_buchi_piccoli(m, max_px):
     return m[1:-1, 1:-1]
 
 
-def muri_e_confini(img, ppm, limiti=(), porte=True):
+def muri_e_confini(img, ppm, limiti=(), porte=True, scritte=()):
     """Maschera dei muri usata per trovare i vani: inchiostro senza testo, più le linee
-    tracciate dall'utente (limiti, in pixel) e le chiusure dei varchi delle porte."""
+    tracciate dall'utente (limiti, in pixel) e le chiusure dei varchi delle porte.
+    scritte: riquadri (x0, y0, x1, y1, in pixel) delle parole lette con l'OCR."""
     ink = (img < 128).astype(np.uint8)
     muri, _ = separa_testo(ink)
+    muri = togli_scritte(muri, scritte)
     for linea in limiti:
         pts = np.round(np.asarray(linea, np.float64)).astype(np.int32)
         if len(pts) >= 2:
@@ -81,6 +83,34 @@ def muri_e_confini(img, ppm, limiti=(), porte=True):
     if porte:
         muri |= A.dividi_strettoie((1 - muri).astype(np.uint8), ppm)
     return muri
+
+
+SCRITTA_MAX_ALTEZZA_MM = 7     # una parola più alta di così non è una scritta di stanza
+
+
+def togli_scritte(muri, scritte, margine=2, dpi=200):
+    """Toglie dai muri i segni che stanno tutti dentro una parola letta con l'OCR (come il
+    programma precedente): una scritta che tocca un muro non divide più la stanza.
+    I segni che escono dal riquadro (muri veri) restano."""
+    if not len(scritte):
+        return muri
+    H, W = muri.shape
+    alt_max = SCRITTA_MAX_ALTEZZA_MM * dpi / 25.4
+    n, lab, st, _ = cv2.connectedComponentsWithStats(muri, connectivity=8)
+    togli = np.zeros(n, bool)
+    for x0, y0, x1, y1 in scritte:
+        if min(x1 - x0, y1 - y0) > alt_max:
+            continue
+        a, b = max(0, int(x0) - margine), min(W, int(np.ceil(x1)) + margine)
+        c, d = max(0, int(y0) - margine), min(H, int(np.ceil(y1)) + margine)
+        if a >= b or c >= d:
+            continue
+        for k in np.unique(lab[c:d, a:b]):
+            if k and st[k, 0] >= a and st[k, 1] >= c and st[k, 0] + st[k, 2] <= b and st[k, 1] + st[k, 3] <= d:
+                togli[k] = True
+    if not togli.any():
+        return muri
+    return (muri & ~togli[lab]).astype(np.uint8)
 
 
 def simboli_circolari(ink, dpi=200):
@@ -109,12 +139,12 @@ def _dentro_simbolo(x, y, w, h, simboli, margine=2):
                for a, b, c, d in simboli)
 
 
-def trova_vani(img, ppm, limiti=(), porte=True):
+def trova_vani(img, ppm, limiti=(), porte=True, scritte=()):
     """img: scansione in grigi; ppm: pixel per metro; limiti: linee tracciate dall'utente
     (liste di punti in pixel) che fanno da muro. Restituisce (vani, info)."""
     H, W = img.shape
     simboli = simboli_circolari((img < 128).astype(np.uint8))
-    muri = muri_e_confini(img, ppm, limiti, porte)
+    muri = muri_e_confini(img, ppm, limiti, porte, scritte)
     libero = (1 - muri).astype(np.uint8)
     n, lab, st, _ = cv2.connectedComponentsWithStats(libero, connectivity=4)
     m2 = st[:, 4] / ppm ** 2

@@ -71,6 +71,7 @@ class Riga:
     scala: str
     stato: str
     id: str
+    destinazione: str = ''
 
 
 def righe(planimetrie, impostazioni):
@@ -81,7 +82,8 @@ def righe(planimetrie, impostazioni):
             c = impostazioni.colore(z.colore)
             out.append(Riga(pl.file, pl.pagina, n, z.colore, c.nome if c else 'Colore tolto',
                             (c.hex if c else '#808080').upper(), z.area_m2(ppm) if ppm else 0.0,
-                            f'1:{round(pl.scala.rapporto)}' if ppm else 'mancante', pl.stato, z.id))
+                            f'1:{round(pl.scala.rapporto)}' if ppm else 'mancante', pl.stato, z.id,
+                            getattr(z, 'nome', '')))
     return out
 
 
@@ -114,22 +116,23 @@ def esporta_excel(percorso, planimetrie, impostazioni):
     testa = PatternFill('solid', fgColor='DDE6F5')
     sottile = Side(style='thin', color='BBBBBB')
     bordo = Border(top=sottile, bottom=sottile, left=sottile, right=sottile)
-    intest = ['File', 'Pagina', 'Zona', 'Colore', 'Codice colore', 'Superficie (m²)', 'Scala', 'Stato', 'Id annotazione']
+    intest = ['File', 'Pagina', 'Zona', 'Destinazione', 'Colore', 'Codice colore', 'Superficie (m²)', 'Scala',
+              'Stato', 'Id annotazione']
     ws.append(intest)
     for c in ws[1]:
         c.font, c.fill, c.border = grassetto, testa, bordo
     for r in rr:
-        ws.append([r.file, r.pagina + 1, r.numero, r.colore_nome, r.colore_hex, round(r.area, 2), r.scala,
-                   r.stato, r.id])
+        ws.append([r.file, r.pagina + 1, r.numero, r.destinazione, r.colore_nome, r.colore_hex,
+                   round(r.area, 2), r.scala, r.stato, r.id])
         riga = ws.max_row
-        ws.cell(riga, 5).fill = PatternFill('solid', fgColor=r.colore_hex.lstrip('#'))
-        ws.cell(riga, 6).number_format = '#,##0.00'
+        ws.cell(riga, 6).fill = PatternFill('solid', fgColor=r.colore_hex.lstrip('#'))
+        ws.cell(riga, 7).number_format = '#,##0.00'
         for c in ws[riga]:
             c.border = bordo
-    for i, w in enumerate([34, 8, 7, 18, 14, 16, 10, 16, 38], 1):
+    for i, w in enumerate([34, 8, 7, 20, 18, 14, 16, 10, 16, 38], 1):
         ws.column_dimensions[get_column_letter(i)].width = w
     ws.freeze_panes = 'A2'
-    ws.auto_filter.ref = f'A1:I{max(1, ws.max_row)}'
+    ws.auto_filter.ref = f'A1:J{max(1, ws.max_row)}'
 
     # ---- totali: una riga per planimetria, una colonna per colore
     wt = wb.create_sheet('Totali per colore')
@@ -253,9 +256,14 @@ def _stringa_pdf(t):
     return '(' + b.replace(b'\\', b'\\\\').replace(b'(', b'\\(').replace(b')', b'\\)').decode('latin-1') + ')'
 
 
+def _solo_latin1(t):
+    return t.encode('latin-1', 'replace').decode('latin-1').replace('?', '').strip()
+
+
 def _annotazioni_zona(pdf, pagina_pdf, tr, z, colore_hex, ppm, font, scala_txt):
     area = z.area_m2(ppm) if ppm else 0.0
-    testo = fmt_m2(area)
+    nome = _solo_latin1(getattr(z, 'nome', ''))
+    testo = f'{nome} {fmt_m2(area)}' if nome else fmt_m2(area)
     rgb = _rgb(colore_hex)
     pts = [tr(x, y) for x, y in z.punti]
     xs, ys = [p[0] for p in pts], [p[1] for p in pts]
