@@ -161,19 +161,24 @@ def _scansione_da_immagini(pg, W, H, bx0=0.0, by1=None):
 
 VETTORIALE_MIN_INCHIOSTRO = 0.004   # sotto questa frazione di inchiostro le immagini non sono il disegno
 SOGLIA_VETTORIALE = 215             # grigio sotto il quale una linea vettoriale è inchiostro
+SOGLIA_SFUMATA = 250                # nel disegno sfumato: ogni pixel toccato da una linea
 
 
 def disegno_vettoriale(pg):
-    """Pagina vettoriale (CAD) disegnata senza sfumature: le linee sottili, che con la
-    sfumatura diventano grigio chiaro e sparirebbero, restano nere e continue."""
+    """Pagina vettoriale (CAD). Le linee sottilissime con la sfumatura diventano grigio
+    chiaro; senza sfumatura restano nere ma, se oblique, si spezzano (nessun centro di
+    pixel cade dentro la linea). Si uniscono i due disegni: nero senza sfumatura oppure
+    appena toccato con la sfumatura. Così ogni linea è continua, anche ruotata."""
     # le scritte (testo vero del PDF) non sono muri: si tolgono prima di disegnare
     testi = [o for o in pg.get_objects(max_depth=1) if o.type == pdfium_raw.FPDF_PAGEOBJ_TEXT]
     for o in testi:
         pg.remove_obj(o)
-    img = pg.render(scale=K, grayscale=True, draw_annots=False, may_draw_forms=False,
-                    no_smoothpath=True, no_smoothtext=True, no_smoothimage=True)
-    a = np.array(img.to_pil().convert('L'))
-    return np.where(a < SOGLIA_VETTORIALE, 0, 255).astype(np.uint8)
+    opz = dict(scale=K, grayscale=True, draw_annots=False, may_draw_forms=False)
+    netto = np.array(pg.render(no_smoothpath=True, no_smoothtext=True, no_smoothimage=True,
+                               **opz).to_pil().convert('L'))
+    sfumato = np.array(pg.render(**opz).to_pil().convert('L'))
+    inchiostro = (netto < SOGLIA_VETTORIALE) | (sfumato < SOGLIA_SFUMATA)
+    return np.where(inchiostro, 0, 255).astype(np.uint8)
 
 
 def scansione(path, i):
@@ -323,18 +328,27 @@ def leggi_scala(path, i):
             etichette.append((float(m.group(1).replace(',', '.')), None))
         tacche = [l for l in p.lines
                   if 2 < abs(l['x1'] - l['x0']) < 12 and 2 < abs(l['bottom'] - l['top']) < 12]
+        def forma(l):          # dimensioni e verso della tacca (le due tacche sono uguali e parallele)
+            return (abs(l['x1'] - l['x0']), abs(l['bottom'] - l['top']),
+                    (l['x1'] - l['x0']) * (l['bottom'] - l['top']) >= 0)
         centri = [((l['x0'] + l['x1']) / 2, (l['top'] + l['bottom']) / 2) for l in tacche]
+        metri, pos = etichette[0]
         coppie = []
         for a in range(len(centri)):
             for b in range(a + 1, len(centri)):
                 ca, cb = centri[a], centri[b]
-                if min(abs(ca[0] - cb[0]), abs(ca[1] - cb[1])) < 1 and math.dist(ca, cb) > 5:
-                    coppie.append((ca, cb))
+                d = math.dist(ca, cb)
+                if min(abs(ca[0] - cb[0]), abs(ca[1] - cb[1])) < 1 and d > 5:
+                    fa, fb = forma(tacche[a]), forma(tacche[b])
+                    gemelle = (abs(fa[0] - fb[0]) < 0.6 and abs(fa[1] - fb[1]) < 0.6
+                               and fa[2] == fb[2])
+                    # rapporto di scala che la coppia darebbe: le quote vere danno una scala comune
+                    rapporto = metri * 1000.0 / (d * 25.4 / 72.0)
+                    vicina = 0.0 if pos is None else math.dist(((ca[0] + cb[0]) / 2, (ca[1] + cb[1]) / 2), pos)
+                    coppie.append(((not gemelle, scala_comune(rapporto) is None, vicina), ca, cb))
         if not coppie:
             return None, 'Tacche della quota "10 metri" non trovate'
-        metri, pos = etichette[0]
-        if pos is not None:
-            coppie.sort(key=lambda c: math.dist(((c[0][0] + c[1][0]) / 2, (c[0][1] + c[1][1]) / 2), pos))
+        coppie = [(c[1], c[2]) for c in sorted(coppie, key=lambda c: c[0])]
         ca, cb = coppie[0]
         # nelle coordinate pagina di pdfium (conta il CropBox, non il MediaBox)
         ca = utente_a_pagina(*_plumber_a_utente(p, *ca), cropbox, rotazione)

@@ -22,7 +22,8 @@ APERTURA_MAX_M = 1.35     # varco più largo che separa due stanze (porte normal
 RAGGIO_MIN_M = 0.22       # stanze più strette di 2 × questo non vengono staccate
 PASSO_M = 0.05            # passo fra i livelli
 MARGINE_PICCO_M = 0.06    # il picco deve superare la sella almeno di tanto...
-MARGINE_PICCO_REL = 0.12  # ... e di questa frazione (angoli e rientranze non contano)
+MARGINE_PICCO_REL = 0.20  # ... e di questa frazione del picco (rientranze e porte larghe quanto
+                          # il corridoio non sono strettoie)
 AREA_MIN_M2 = 0.6         # sotto questa superficie (stimata) un picco non fa stanza
 
 
@@ -73,8 +74,8 @@ class _Allagamento:
         self.picco = {}
         self.prossimo = 1
 
-    def margine(self, livello):
-        return max(MARGINE_PICCO_M * self.ppm, MARGINE_PICCO_REL * livello)
+    def margine(self, picco):
+        return max(MARGINE_PICCO_M * self.ppm, MARGINE_PICCO_REL * picco)
 
     def sali(self, sopra, livello, nuovi=True):
         """I pixel appena scoperti vanno alla stanza vicina. Un pezzo isolato diventa una
@@ -103,7 +104,13 @@ class _Allagamento:
                     self.prossimo += 1
                 continue
             if len(vicine) > 1:
-                vicine = self._unisci_basse(vicine, livello)
+                # altezza del passaggio da ogni stanza vicina dentro questo pezzo
+                dz = self.dist[y0:y1, x0:x1]
+                contatto = {}
+                for k in vicine:
+                    tocca = cv2.dilate((zona == k).astype(np.uint8), croce) > 0
+                    contatto[k] = max(livello, float(dz[tocca & sel].max(initial=0.0)))
+                vicine = self._unisci_basse(vicine, contatto)
                 zona = L[y0:y1, x0:x1]
             if len(vicine) == 1:
                 zona[sel] = vicine[0]
@@ -117,15 +124,21 @@ class _Allagamento:
             valori[1:] = zona[ys, xs]
             zona[sel] = valori[idx[sel]]
 
-    def _unisci_basse(self, vicine, livello):
-        """Stanze che si incontrano poco sotto il loro picco: un'unica stanza."""
+    def _unisci_basse(self, vicine, contatto):
+        """Stanze che si incontrano poco sotto il loro picco: un'unica stanza.
+        contatto[k]: distanza dai muri nel punto più largo in cui la stanza k entra nel pezzo
+        appena scoperto. Due stanze comunicano attraverso il più stretto dei due passaggi."""
         vicine = sorted(vicine, key=lambda k: -self.picco.get(k, 0))
         tenute = [vicine[0]]
         for k in vicine[1:]:
-            if self.picco.get(k, 0) - livello < self.margine(livello):
-                # la più bassa confluisce nella più alta
-                self.L[self.L == k] = tenute[0]
-                self.picco[tenute[0]] = max(self.picco[tenute[0]], self.picco.pop(k, 0))
-            else:
+            p = self.picco.get(k, 0)
+            dentro = next((j for j in tenute
+                           if p - min(contatto[k], contatto[j]) < self.margine(p)), None)
+            if dentro is None:
                 tenute.append(k)
+                continue
+            # la più bassa confluisce nella più alta
+            self.L[self.L == k] = dentro
+            self.picco[dentro] = max(self.picco[dentro], self.picco.pop(k, 0))
+            contatto[dentro] = max(contatto[dentro], contatto[k])
         return tenute
