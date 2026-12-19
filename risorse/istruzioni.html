@@ -24,9 +24,11 @@ sopra il disegno), <b>Confermata</b>, <b>Errore</b>. Passi alla successiva con l
 le due tacche.</p>
 <p style="margin: 0 0 6px 0;"><b>Colorare le zone:</b></p>
 <table cellspacing="0" cellpadding="2">
-<tr><td width="30%"><b>Assegnare un colore</b></td><td>scegli il colore a destra, poi clicca le stanze tratteggiate.</td></tr>
-<tr><td><b>Unire con i muri interni</b></td><td>seleziona le zone (Ctrl+clic) e premi <b>Unisci</b>; senza selezione si uniscono tutte le zone vicine del colore scelto.</td></tr>
-<tr><td><b>Disegnare a mano</b></td><td><b>Traccia a mano</b>, clic sui vertici, doppio clic per chiudere. Se copri zone già colorate il programma chiede quale parte togliere: la stessa superficie non si conta mai due volte.</td></tr>
+<tr><td width="30%"><b>Assegnare un colore</b></td><td>scegli il colore a destra, poi clicca dentro le stanze (tratteggiate o no): il programma misura lo spazio chiuso dai muri.</td></tr>
+<tr><td><b>Stanza aperta</b></td><td>se il clic prende troppo (porta senza linea, arco, corridoio), premi <b>Limite</b>, traccia una linea dove la stanza finisce, doppio clic, poi clicca la stanza. Tasto destro su un limite lo toglie.</td></tr>
+<tr><td><b>Destinazione</b></td><td>Camera, Bagno, W.C.&hellip; sono lette dalla planimetria quando ci sono. Per scriverla o correggerla clicca la zona e usa la casella in basso.</td></tr>
+<tr><td><b>Unire con i muri interni</b></td><td>seleziona le zone (<b>Seleziona</b>: clic o riquadro; oppure Ctrl+clic) e premi <b>Unisci</b>; senza selezione si uniscono tutte le zone vicine del colore scelto.</td></tr>
+<tr><td><b>Disegnare a mano</b></td><td><b>Traccia a mano</b>, clic sui vertici, doppio clic per chiudere. Con <b>Squadra</b> (o tenendo premuto Maiusc) i lati sono ad angolo retto; in basso compare la lunghezza del lato. Se copri zone già colorate il programma chiede quale parte togliere: la stessa superficie non si conta mai due volte.</td></tr>
 <tr><td><b>Correggere il contorno</b></td><td>clic sulla zona, poi trascina i punti blu. Doppio clic su un lato aggiunge un punto, tasto destro su un punto lo toglie.</td></tr>
 <tr><td><b>Dividere / cancellare</b></td><td><b>Dividi</b> (clic sulla zona, poi traccia la linea di taglio) &middot; <b>Cancella</b> (o tasto Canc).</td></tr>
 <tr><td><b>Annullare un errore</b></td><td><b>&#8630;</b> Annulla (Ctrl+Z) e <b>&#8631;</b> Ripeti (Ctrl+Y).</td></tr>
@@ -39,7 +41,7 @@ più per sbaglio. Per cambiarla ancora premi <b>Riapri</b>.</p>
 
 <h2 style="font-size: 19px;">3. Esporta</h2>
 <p>Premi <b>Esporta&hellip;</b>, scegli le planimetrie, i formati (Excel, CSV, PDF colorato), se vuoi
-un file per planimetria o un file unico, e la cartella (di solito <b>Misure AreaPlan</b>, dentro la
+un file per planimetria o un file unico (l'Excel ha anche la destinazione di ogni zona), e la cartella (di solito <b>Misure AreaPlan</b>, dentro la
 cartella dei PDF: ogni cartella ricorda la sua). Controlla l'anteprima e premi <b>Esporta</b>. Il
 programma avvisa se qualche planimetria non è confermata e non sostituisce mai un PDF che non ha
 creato lui, per esempio un PDF misurato a mano. Se un file non si salva, chiudi Excel o il lettore
