@@ -129,3 +129,101 @@ def test_destinazione_dalle_scritte_e_modificabile(tmp_path, risposte):
     assert z.nome == 'Camera matrimoniale'
     r.annulla()
     assert r.pl.zone[0].nome == 'Camera'
+
+
+# ---------------------------------------------------------------- togliere le stanze non colorate
+def _voce(r, x, y, testo):
+    m = r.menu_in(x, y)
+    return next((a for a in m.actions() if testo in a.text()), None) if m else None
+
+
+def test_tasto_destro_toglie_una_stanza_e_resta_tolta(tmp_path, risposte):
+    from motore import progetto as M
+    w, r = _aperte(tmp_path)
+    clic(r, *S.centro_pt('soggiorno'))
+    tot, n = totale(r.pl), len(r.visibili())
+    c = S.centro_pt('camera')
+    _voce(r, *c, 'Togli questa stanza').trigger()
+    assert len(r.visibili()) == n - 1 and r.indice_proposta_in(*c) is None
+    assert len(r.vista.item_proposte) == n - 1               # non si vede più sul disegno
+    assert len(r.pl.zone) == 1 and totale(r.pl) == tot        # le zone colorate non cambiano
+    assert 'Rimetti' in r.l_selezione.text()
+    # salvata, riaperta e perfino rielaborata: resta tolta
+    pl = M.Planimetria.from_dict(r.pl.to_dict())
+    assert pl.proposte_tolte() == r.pl.proposte_tolte() and len(pl.tolte) == 1
+    r._ricalcola_proposte()
+    assert r.indice_proposta_in(*c) is None
+    # un clic con il colore la misura lo stesso
+    clic(r, *c)
+    assert len(r.pl.zone) == 2
+    assert abs(r.pl.zone[1].area_m2(r.pl.pt_per_m) / S.area_attesa('camera') - 1) < 0.03
+
+
+def test_annulla_e_rimetti_le_stanze_tolte(tmp_path, risposte):
+    w, r = _aperte(tmp_path)
+    c, n = S.centro_pt('camera'), len(r.visibili())
+    _voce(r, *c, 'Togli questa stanza').trigger()
+    r.annulla()
+    assert len(r.visibili()) == n and not r.pl.tolte
+    r.ripeti()
+    assert len(r.visibili()) == n - 1
+    r.l_selezione.linkActivated.emit('rimetti')
+    assert len(r.visibili()) == n and r.l_selezione.text() == ''
+
+
+def test_togli_tutte_lascia_le_zone_colorate(tmp_path, risposte):
+    w, r = _aperte(tmp_path)
+    clic(r, *S.centro_pt('soggiorno'))
+    _voce(r, *S.centro_pt('camera'), 'Togli tutte').trigger()
+    assert r.visibili() == [] and len(r.pl.zone) == 1
+    r.selezione = [r.pl.zone[0].id]
+    r.cancella()                                    # la zona cancellata torna stanza tratteggiata
+    assert not r.pl.zone and len(r.visibili()) == 1
+
+
+def test_seleziona_e_canc_toglie_le_stanze_non_colorate(tmp_path, risposte):
+    w, r = _aperte(tmp_path)
+    clic(r, *S.centro_pt('soggiorno'))
+    n = len(r.visibili())
+    r.imposta_modo('seleziona')
+    assert not r.b_cancella.isEnabled()
+    clic(r, *S.centro_pt('camera'))
+    clic(r, *S.centro_pt('bagno'))
+    assert len(r.sel_proposte) == 2 and r.b_cancella.isEnabled()
+    assert '2 stanze non colorate' in r.l_selezione.text()
+    clic(r, *S.centro_pt('bagno'))                  # secondo clic: fuori dalla selezione
+    r._tasto(Qt.Key_Delete)
+    assert len(r.visibili()) == n - 1 and len(r.pl.zone) == 1
+    x, y = S.centro_pt('bagno')
+    r._rettangolo(QRectF(x - 1, y - 1, 2, 2), Qt.NoModifier)
+    assert r.sel_proposte == []                     # riquadro minuscolo: la stanza non è compresa
+    r._rettangolo(QRectF(0, 0, 2000, 2000), Qt.NoModifier)
+    assert len(r.selezione) == 1 and len(r.sel_proposte) == n - 1
+    r._tasto(Qt.Key_Escape)
+    assert r.sel_proposte == [] and len(r.pl.zone) == 1
+
+
+def test_confermata_non_si_tolgono_stanze(tmp_path, risposte):
+    from motore.progetto import CONFERMATA
+    w, r = _aperte(tmp_path)
+    r.pl.stato = CONFERMATA
+    assert r.menu_in(*S.centro_pt('camera')) is None
+    r.sel_proposte = [0]
+    r.cancella()
+    assert not r.pl.tolte
+
+
+def test_il_tasto_destro_sul_vertice_toglie_ancora_il_punto(tmp_path, risposte, monkeypatch):
+    w, r = _aperte(tmp_path)
+    aperti = []
+    monkeypatch.setattr(r, '_apri_menu', lambda x, y: aperti.append((x, y)))
+    c = S.centro_pt('soggiorno')
+    clic(r, *c)
+    clic(r, *c)
+    z = r.pl.zone[0]
+    n = len(z.punti)
+    assert n > 3
+    r._clic_destro(QPointF(*z.punti[0]))
+    assert len(r.pl.zone[0].punti) == n - 1 and not aperti
+    r._clic_destro(QPointF(*c))
+    assert aperti == [c]

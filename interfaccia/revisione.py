@@ -5,11 +5,11 @@ import math
 from html import escape
 
 from PySide6.QtCore import Qt, Signal, QPointF, QTimer, QRectF, QEvent
-from PySide6.QtGui import QColor, QKeySequence, QShortcut
+from PySide6.QtGui import QColor, QCursor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QWidget, QHBoxLayout, QVBoxLayout, QPushButton, QLabel, QListWidget,
                                QListWidgetItem, QSplitter, QFrame, QDoubleSpinBox, QInputDialog,
                                QMessageBox, QScrollArea, QProgressBar, QGraphicsDropShadowEffect,
-                               QGraphicsView, QApplication, QLineEdit)
+                               QGraphicsView, QApplication, QLineEdit, QMenu)
 
 from motore import geometria as G, pdf as P, elabora as E, ocr as O
 from motore.progetto import Zona, nuovo_id, PRONTA, DA_CONTROLLARE, CONFERMATA, ERRORE
@@ -27,9 +27,10 @@ MODO_LIMITE, MODO_SELEZIONA = 'limite', 'seleziona'
 AIUTI = {
     MODO_ASSEGNA: 'Clic dentro una stanza per colorarla, anche se non è tratteggiata · clic su una zona per '
                   'selezionarla (Ctrl+clic: più zone) e trascinarne i punti blu · doppio clic su un lato: '
-                  'nuovo punto · tasto destro su un punto: toglilo · rotellina: zoom · trascina il foglio per spostarlo',
-    MODO_SELEZIONA: 'Seleziona: clic sulle zone per sceglierle o toglierle, oppure trascina un riquadro. '
-                    'Poi: Cancella, Unisci o clic su un colore per cambiarlo.',
+                  'nuovo punto · tasto destro su un punto: toglilo · tasto destro su una stanza: toglila dal disegno · '
+                  'rotellina: zoom · trascina il foglio per spostarlo',
+    MODO_SELEZIONA: 'Seleziona: clic sulle zone colorate o sulle stanze tratteggiate, oppure trascina un riquadro. '
+                    'Poi: Cancella (tasto Canc) per toglierle; per le zone colorate anche Unisci o clic su un colore.',
     MODO_TRACCIA: 'Traccia a mano: clic sui vertici; per chiudere doppio clic, Invio o clic sul primo punto. '
                   'Squadra (o Maiusc): lati ad angolo retto. Backspace toglie l\'ultimo punto, Esc annulla.',
     MODO_LIMITE: 'Limite: traccia una linea dove la stanza è aperta (porta, arco, fine del corridoio); '
@@ -61,6 +62,7 @@ class PaginaRevisione(QWidget):
         self.modo = MODO_ASSEGNA
         self.colore = self.imp.colori[0].id if self.imp.colori else ''
         self.selezione = []                         # id delle zone selezionate
+        self.sel_proposte = []                      # indici delle stanze non colorate selezionate
         self.traccia = []                           # punti in corso (traccia/dividi/scala)
         self._cache_pix = {}
         self._cache_img = {}                        # scansione per l'analisi (clic e limiti)
@@ -188,6 +190,7 @@ class PaginaRevisione(QWidget):
         self.l_selezione.setStyleSheet(f'color: {S.BLU}; font-weight: 600;')
         self.l_selezione.setWordWrap(True)
         self.l_selezione.setMaximumWidth(330)
+        self.l_selezione.linkActivated.connect(lambda _: self.rimetti_tolte())
         al.addWidget(self.l_selezione)
         self.e_nome = QLineEdit()
         self.e_nome.setPlaceholderText('Destinazione (es. Camera)')
@@ -309,7 +312,7 @@ class PaginaRevisione(QWidget):
         self.b_unisci = QPushButton('Unisci')
         self.b_unisci.clicked.connect(self.unisci)
         self.b_cancella = QPushButton('Cancella')
-        self.b_cancella.setToolTip('Cancella la zona selezionata (tasto Canc)')
+        self.b_cancella.setToolTip('Cancella le zone selezionate e toglie dal disegno le stanze selezionate (tasto Canc)')
         self.b_cancella.clicked.connect(self.cancella)
         self.b_annulla = QPushButton()
         self.b_annulla.setObjectName('icona')
@@ -606,7 +609,7 @@ class PaginaRevisione(QWidget):
     def mostra(self, pl):
         self.annulla_traccia()
         self.pl = pl
-        self.selezione = []
+        self.selezione, self.sel_proposte = [], []
         self.progetto.ultima = pl.chiave
         self.l_nome.setText(pl.file)
         righe = self._righe()
@@ -637,7 +640,9 @@ class PaginaRevisione(QWidget):
         pl = self.pl
         pts = [q for z in pl.zone for q in z.punti] if pl else []
         if pl:
-            pts += [q for p in pl.proposte if p.tipo in ('vano', 'scala') for q in p.punti]
+            tolte = pl.proposte_tolte()
+            pts += [q for i, p in enumerate(pl.proposte) if p.tipo in ('vano', 'scala') and i not in tolte
+                    for q in p.punti]
         if len(pts) < 3:
             self.vista.adatta()
             return
@@ -660,6 +665,13 @@ class PaginaRevisione(QWidget):
                 out.add(i)
         return out
 
+    def visibili(self):
+        """Indici delle stanze proposte che si vedono: né colorate né tolte dal disegno."""
+        if not self.pl:
+            return []
+        via = self.coperte() | self.pl.proposte_tolte()
+        return [i for i in range(len(self.pl.proposte)) if i not in via]
+
     def colore_hex(self, cid):
         c = self.imp.colore(cid)
         return QColor(c.hex if c else '#888888')
@@ -670,7 +682,9 @@ class PaginaRevisione(QWidget):
             return
         mod = self._modificabile(avvisa=False)
         if tutto:
-            self.vista.disegna_proposte(pl.proposte, self.coperte())
+            vis = set(self.visibili())
+            self.sel_proposte = [i for i in self.sel_proposte if i in vis]
+            self.vista.disegna_proposte(pl.proposte, set(range(len(pl.proposte))) - vis, set(self.sel_proposte))
             self.vista.disegna_scala(pl.scala, modificabile=mod)
             self.vista.disegna_limiti(pl.limiti)
         self.vista.disegna_zone(pl.zone, self.colore_hex, pl.pt_per_m, set(self.selezione))
@@ -771,14 +785,24 @@ class PaginaRevisione(QWidget):
         self.e_nome.setEnabled(self._modificabile(avvisa=False))
         if len(sel) == 1 and not self.e_nome.hasFocus():
             self.e_nome.setText(sel[0].nome)
-        if not sel:
-            self.l_selezione.setText('')
+        ns = len(self.sel_proposte)
+        if not sel and not ns:
+            nt = len(self.pl.tolte) if self.pl else 0
+            self.l_selezione.setText(f'{plurale(nt, "stanza tolta", "stanze tolte")} dal disegno. '
+                                     f'<a href="rimetti" style="color:{S.BLU}">Rimetti</a>'
+                                     if nt and self._modificabile(avvisa=False) else '')
+        elif ns:
+            testo = plurale(ns, 'stanza non colorata', 'stanze non colorate')
+            if sel:
+                testo = plurale(len(sel), 'zona colorata', 'zone colorate') + ' e ' + testo
+            self.l_selezione.setText(f'Selezione: {testo}. Premi Cancella per togliere '
+                                     + ('tutto.' if sel else 'dal disegno.'))
         else:
             a = sum(z.area_m2(ppm) for z in sel) if ppm else 0
             self.l_selezione.setText(f'{plurale(len(sel), "zona selezionata", "zone selezionate")}: {formato_m2(a)}. '
                                      'Clic su un colore per cambiarlo.')
         mod = self._modificabile(avvisa=False)
-        self.b_cancella.setEnabled(bool(sel) and mod)
+        self.b_cancella.setEnabled(bool(sel or ns) and mod)
         self.b_annulla.setEnabled(bool(self.pl and self.pl.storia) and mod)
         self.b_ripeti.setEnabled(bool(self.pl and self.pl.futuro) and mod)
         self.b_unisci.setToolTip('Unisce le zone selezionate comprendendo i muri interni' if len(sel) >= 2 else
@@ -885,6 +909,10 @@ class PaginaRevisione(QWidget):
     # =============================================================== modi
     def imposta_modo(self, modo):
         self.annulla_traccia()
+        if self.sel_proposte:
+            self.sel_proposte = []
+            if self.pl:
+                self.ridisegna(tutto=True)
         if modo == MODO_TRACCIA and self.selezione:
             self.selezione = []
             if self.pl:
@@ -988,10 +1016,14 @@ class PaginaRevisione(QWidget):
         cand = [z for z in self.pl.zone if G.contiene(z.punti, x, y)]
         return min(cand, key=lambda z: G.area_anello(z.punti)) if cand else None
 
+    def indice_proposta_in(self, x, y):
+        """Indice della stanza visibile (non colorata, non tolta) sotto il punto, o None."""
+        cand = [i for i in self.visibili() if G.contiene(self.pl.proposte[i].punti, x, y)]
+        return min(cand, key=lambda i: G.area_anello(self.pl.proposte[i].punti)) if cand else None
+
     def proposta_in(self, x, y):
-        cop = self.coperte()
-        cand = [p for i, p in enumerate(self.pl.proposte) if i not in cop and G.contiene(p.punti, x, y)]
-        return min(cand, key=lambda p: G.area_anello(p.punti)) if cand else None
+        i = self.indice_proposta_in(x, y)
+        return None if i is None else self.pl.proposte[i]
 
     def _vicino(self, a, b, px=9):
         return math.dist(a, b) <= self.vista.raggio_scena(px)
@@ -1019,14 +1051,19 @@ class PaginaRevisione(QWidget):
             return
         if self.modo == MODO_SELEZIONA:
             z = self.zona_in(x, y)
-            if z is None:
-                if not (mod & (Qt.ControlModifier | Qt.ShiftModifier)):
-                    self.selezione = []
-            elif z.id in self.selezione:
-                self.selezione.remove(z.id)
+            i = self.indice_proposta_in(x, y) if z is None else None
+            if z is not None:
+                lista, cosa = self.selezione, z.id
             else:
-                self.selezione.append(z.id)
-            self.ridisegna()
+                lista, cosa = self.sel_proposte, i
+            if cosa is None:
+                if not (mod & (Qt.ControlModifier | Qt.ShiftModifier)):
+                    self.selezione, self.sel_proposte = [], []
+            elif cosa in lista:
+                lista.remove(cosa)
+            else:
+                lista.append(cosa)
+            self.ridisegna(tutto=True)
             return
         if self.modo == MODO_DIVIDI:
             if self.zona_selezionata() is None:
@@ -1142,6 +1179,7 @@ class PaginaRevisione(QWidget):
             for p in proposte:
                 p.nome = O.nome_per_anelli(p.punti, pl.etichette)
             pl.proposte, pl.motore = proposte, E.VERSIONE_MOTORE
+            self.sel_proposte = []
         except Exception:
             pass        # il disegno non si legge: restano le proposte di prima
         finally:
@@ -1197,11 +1235,19 @@ class PaginaRevisione(QWidget):
         q = G.a_geometria([(r.left(), r.top()), (r.right(), r.top()), (r.right(), r.bottom()),
                            (r.left(), r.bottom())])
         dentro = [z.id for z in self.pl.zone if G.a_geometria(z.punti).intersects(q)]
+        # una stanza non colorata è scelta se sta almeno per metà nel riquadro: così un cortile
+        # grande attorno alla casa non finisce in ogni selezione
+        stanze = []
+        for i in self.visibili():
+            g = G.a_geometria(self.pl.proposte[i].punti)
+            if g.area and g.intersection(q).area >= 0.5 * g.area:
+                stanze.append(i)
         if mod & (Qt.ControlModifier | Qt.ShiftModifier):
             self.selezione += [i for i in dentro if i not in self.selezione]
+            self.sel_proposte += [i for i in stanze if i not in self.sel_proposte]
         else:
-            self.selezione = dentro
-        self.ridisegna()
+            self.selezione, self.sel_proposte = dentro, stanze
+        self.ridisegna(tutto=True)
 
     def _nome_cambiato(self):
         z = self.zona_selezionata()
@@ -1288,8 +1334,11 @@ class PaginaRevisione(QWidget):
             elif not self.traccia:
                 self._togli_limite(x, y)
             return
+        if self.modo == MODO_SCALA:
+            return
         z = self.zona_selezionata()
-        if z is None or not self._modificabile(avvisa=False):
+        if z is None or not self._modificabile(avvisa=False) or not self._vicino_a_un_vertice(z, x, y):
+            self._apri_menu(x, y)
             return
         i = min(range(len(z.punti)), key=lambda k: math.dist(z.punti[k], (x, y)))
         if self._vicino(z.punti[i], (x, y), 10):
@@ -1300,6 +1349,41 @@ class PaginaRevisione(QWidget):
             self.pl.memorizza()
             del z.punti[i]
             self._dopo_modifica()
+
+    def _vicino_a_un_vertice(self, z, x, y):
+        return any(self._vicino(q, (x, y), 10) for q in z.punti)
+
+    # ---- menu del tasto destro
+    def _apri_menu(self, x, y):
+        m = self.menu_in(x, y)
+        if m is not None:
+            m.popup(QCursor.pos())
+
+    def menu_in(self, x, y):
+        """Il menu del tasto destro nel punto dato, o None se non c'è niente da fare lì."""
+        pl = self.pl
+        z = self.zona_in(x, y)
+        i = self.indice_proposta_in(x, y) if z is None else None
+        if z is None and i is None and not pl.tolte:
+            return None
+        if not self._modificabile():
+            return None
+        m = QMenu(self)
+        m.setAttribute(Qt.WA_DeleteOnClose)
+        if z is not None:
+            m.addAction('Cancella questa zona colorata').triggered.connect(
+                lambda *_, k=z.id: self._togli([k], []))
+        if i is not None:
+            m.addAction('Togli questa stanza dal disegno').triggered.connect(lambda *_: self._togli([], [i]))
+        vis = self.visibili()
+        if len(vis) > (i is not None):
+            m.addAction(f'Togli tutte le stanze non colorate ({len(vis)})').triggered.connect(
+                lambda *_: self._togli([], self.visibili()))
+        if pl.tolte:
+            m.addSeparator()
+            m.addAction(f'Rimetti le stanze tolte ({len(pl.tolte)})').triggered.connect(
+                lambda *_: self.rimetti_tolte())
+        return m
 
     # =============================================================== operazioni
     def _fine_traccia(self):
@@ -1397,6 +1481,10 @@ class PaginaRevisione(QWidget):
             QMessageBox.information(self, 'Unisci', 'Prima imposta la scala: serve per sapere quanto sono spessi i muri.')
             return
         sel = [z for z in pl.zone if z.id in self.selezione]
+        if len(sel) < 2 and self.sel_proposte:
+            QMessageBox.information(self, 'Unisci', 'Le stanze non colorate non si uniscono: '
+                                    'prima dai loro un colore con «Clic sulle stanze».')
+            return
         if len(sel) >= 2:
             colori = {z.colore for z in sel}
             colore = sel[0].colore if len(colori) == 1 else self.colore
@@ -1444,11 +1532,28 @@ class PaginaRevisione(QWidget):
         self._dopo_modifica(tutto=True)
 
     def cancella(self):
-        if not self.pl or not self.selezione or not self._modificabile():
+        self._togli(self.selezione, self.sel_proposte)
+
+    def _togli(self, zone, stanze):
+        """Cancella le zone colorate (per id) e toglie dal disegno le stanze proposte (per indice).
+        Una zona cancellata torna stanza tratteggiata; una stanza tolta non si vede più finché
+        non la si rimette, ma si può ancora colorare con un clic."""
+        pl = self.pl
+        if not pl or not (zone or stanze) or not self._modificabile():
+            return
+        pl.memorizza()
+        via = set(zone)
+        pl.tolte += [list(pl.proposte[i].punti) for i in stanze]
+        pl.zone = [z for z in pl.zone if z.id not in via]
+        self.selezione = [i for i in self.selezione if i not in via]
+        self.sel_proposte = []
+        self._dopo_modifica(tutto=True)
+
+    def rimetti_tolte(self):
+        if not self.pl or not self.pl.tolte or not self._modificabile():
             return
         self.pl.memorizza()
-        self.pl.zone = [z for z in self.pl.zone if z.id not in self.selezione]
-        self.selezione = []
+        self.pl.tolte = []
         self._dopo_modifica(tutto=True)
 
     def annulla(self):

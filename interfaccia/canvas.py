@@ -139,13 +139,13 @@ class Vista(QGraphicsView):
         return self.transform().m11()
 
     # ------------------------------------------------------------ disegno
-    def disegna_proposte(self, proposte, coperte, evidenzia_tipo=True):
+    def disegna_proposte(self, proposte, nascoste, selezionate=()):
         self.evidenzia(None)
         for it in self.item_proposte:
             self.scena.removeItem(it)
         self.item_proposte = []
         for i, p in enumerate(proposte):
-            if i in coperte:
+            if i in nascoste:
                 continue
             path = QPainterPath()
             path.addPolygon(poligono(p.punti))
@@ -160,8 +160,11 @@ class Vista(QGraphicsView):
             else:
                 pen = QPen(QColor(40, 120, 40, 190), 0, Qt.DashLine)
                 brush = QBrush(QColor(60, 170, 60, 40))
+            if i in selezionate:
+                pen = QPen(QColor('#0050ff'), 0, Qt.DashLine)
+                brush = QBrush(QColor(0, 80, 255, 60))
             pen.setCosmetic(True)
-            pen.setWidthF(1.6)
+            pen.setWidthF(2.4 if i in selezionate else 1.6)
             it.setPen(pen)
             it.setBrush(brush)
             it.setData(1, brush)

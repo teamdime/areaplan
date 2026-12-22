@@ -174,6 +174,7 @@ class Planimetria:
     etichette: list = field(default_factory=list)   # destinazioni scritte (ocr.Etichetta)
     limiti: list = field(default_factory=list)      # linee di confine tracciate a mano
     scritte: list = field(default_factory=list)     # riquadri delle parole (coordinate, mai il testo)
+    tolte: list = field(default_factory=list)       # contorni delle stanze proposte tolte dal disegno
     motore: int = 0             # versione del motore che ha trovato le proposte
     storia: list = field(default_factory=list, repr=False)     # annulla
     futuro: list = field(default_factory=list, repr=False)     # ripeti
@@ -239,12 +240,30 @@ class Planimetria:
     def _istantanea(self):
         return {'zone': [z.to_dict() for z in self.zone],
                 'scala': self.scala.to_dict() if self.scala else None,
-                'limiti': [list(l) for l in self.limiti]}
+                'limiti': [list(l) for l in self.limiti],
+                'tolte': [list(a) for a in self.tolte]}
 
     def _ripristina(self, s):
         self.zone = [Zona.from_dict(z) for z in s['zone']]
         self.scala = Scala.from_dict(s['scala'])
         self.limiti = [[tuple(p) for p in l] for l in s.get('limiti', [])]
+        self.tolte = [[tuple(p) for p in a] for a in s.get('tolte', [])]
+
+    def proposte_tolte(self):
+        """Indici delle stanze proposte che l'utente ha tolto dal disegno. Si riconoscono dal
+        contorno, non dal numero: restano tolte anche se la planimetria si rielabora."""
+        tolte = [G.a_geometria(a) for a in self.tolte]
+        out = set()
+        for i, p in enumerate(self.proposte if tolte else []):
+            g = G.a_geometria(p.punti)
+            for t in tolte:
+                # stessa stanza = in comune più di metà della superficie complessiva
+                if g.area and 0.5 < t.area / g.area < 2 and g.intersects(t):
+                    comune = g.intersection(t).area
+                    if comune > 0.5 * (g.area + t.area - comune):
+                        out.add(i)
+                        break
+        return out
 
     def nome_per(self, punti):
         """Destinazioni scritte dentro un contorno (per le zone tracciate o unite)."""
@@ -280,7 +299,8 @@ class Planimetria:
                 'larghezza': self.larghezza, 'altezza': self.altezza, 'impronta': self.impronta,
                 'hash': self.hash, 'etichette': [e.to_dict() for e in self.etichette],
                 'limiti': [[[round(x, 3), round(y, 3)] for x, y in l] for l in self.limiti],
-                'scritte': [list(q) for q in self.scritte], 'motore': self.motore}
+                'scritte': [list(q) for q in self.scritte],
+                'tolte': [[[round(x, 3), round(y, 3)] for x, y in a] for a in self.tolte], 'motore': self.motore}
 
     @classmethod
     def from_dict(cls, d):
@@ -291,7 +311,8 @@ class Planimetria:
                    d.get('larghezza', 0.0), d.get('altezza', 0.0), d.get('impronta', ''), d.get('hash', ''),
                    [O.Etichetta.from_dict(e) for e in d.get('etichette', [])],
                    [[tuple(p) for p in l] for l in d.get('limiti', [])],
-                   [tuple(q) for q in d.get('scritte', [])], int(d.get('motore', 0)))
+                   [tuple(q) for q in d.get('scritte', [])],
+                   [[tuple(p) for p in a] for a in d.get('tolte', [])], int(d.get('motore', 0)))
 
 
 def _motivo_di_scala(m):
