@@ -60,8 +60,13 @@ class Foglio:
 
     def inchiostro_coperto(self, r, margine=1):
         """Pixel di muro coperti dalla zona, oltre la faccia della linea."""
+        # pixel col centro dentro il poligono, calcolato senza arrotondare i vertici: un vertice a
+        # metà fra due pixel darebbe risultati diversi da un computer all'altro
+        g = shapely.Polygon(np.array(r.punti) * P.K).buffer(-1e-3)
         m = np.zeros_like(self.img)
-        cv2.fillPoly(m, [np.round(np.array(r.punti) * P.K - 0.5).astype(np.int32)], 1)
+        x0, y0, x1, y1 = (int(v) for v in g.bounds)
+        yy, xx = np.mgrid[max(0, y0 - 2):y1 + 3, max(0, x0 - 2):x1 + 3]
+        m[yy, xx] = shapely.contains_xy(g, xx + 0.5, yy + 0.5)
         m = cv2.erode(m, np.ones((2 * margine + 1,) * 2, np.uint8))
         return int((m & (self.img < 128)).sum())
 
@@ -76,7 +81,7 @@ def test_stanza_rettangolare_ha_quattro_vertici(angolo):
     r = f.stanza(4, 4)
     assert len(r.punti) == 4
     assert f.m2(r) == pytest.approx(f.libera(4, 4), rel=0.005)
-    assert f.inchiostro_coperto(r) <= 95       # meno di un decimo di pixel lungo il perimetro
+    assert f.inchiostro_coperto(r) <= 10
 
 
 @pytest.mark.parametrize('angolo', ANGOLI)
