@@ -6,10 +6,13 @@ from dataclasses import dataclass, field
 from . import pdf as P
 from . import vani as V
 from . import geometria as G
+from . import contorni as K
 from . import ocr as O
 
 import cv2
 import numpy as np
+import shapely
+import shapely.affinity
 
 PRONTA = 'Pronta'
 DA_CONTROLLARE = 'Da controllare'
@@ -57,11 +60,20 @@ def limiti_in_pixel(limiti):
 
 def proposte_da_scansione(img, ppm, limiti=(), scritte=()):
     vani, info = V.trova_vani(img, ppm, limiti_in_pixel(limiti), scritte=scritte)
+    direzioni = K.direzioni_principali([v.maschera for v in vani], ppm)
     out = []
     for v in vani:
-        for anello in G.maschera_a_anelli(v.maschera, v.x, v.y, P.K):
+        for anello in contorno_vano(v.maschera, v.x, v.y, ppm, direzioni, info.get('sottile')):
             out.append(Proposta(anello, v.tipo))
     return out, info
+
+
+def contorno_vano(maschera, x, y, ppm, direzioni=(), sottile=None):
+    """Maschera di un vano (in x, y pixel) -> anelli in punti pagina, a lati dritti."""
+    g = K.poligono(maschera, ppm, direzioni, sottile or K.TRATTO_SOTTILE_PX)
+    if g.is_empty:
+        return G.maschera_a_anelli(maschera, x, y, P.K)
+    return G.a_anelli(shapely.affinity.affine_transform(g, [1 / P.K, 0, 0, 1 / P.K, x / P.K, y / P.K]))
 
 
 VANO_TROPPO_GRANDE = 0.35     # frazione del foglio oltre la quale lo spazio è l'esterno
@@ -101,8 +113,13 @@ def vano_da_punto(muri, ppm, x, y):
                     'Chiudi l\'apertura con «Limite» e clicca di nuovo.')
     if regione.sum() < 0.05 * ppm * ppm:
         return [], 'Lo spazio è troppo piccolo per essere una stanza.'
+    sottile = K.spessore_sottile(muri)
+    _, lab, st, _ = cv2.connectedComponentsWithStats(libero[by:by + bh, bx:bx + bw], connectivity=4)
+    lab = V.unisci_occhielli(lab, st, sottile)
+    regione = (lab == lab[py - by, px - bx]).astype(np.uint8)
     regione = V._riempi_buchi_piccoli(regione, V.RIEMPI_PILASTRI_M2 * ppm ** 2)
-    return G.maschera_a_anelli(regione, bx, by, P.K), ''
+    return contorno_vano(regione, bx, by, ppm, K.direzioni_principali([libero[by:by + bh, bx:bx + bw]], ppm),
+                         sottile), ''
 
 
 def analizza_pagina(path, i, scala_nota=None, limiti=(), leggi_scritte=True):

@@ -129,6 +129,7 @@ class _Parola:
     x1: float
     y1: float
     riga: tuple = ()
+    conf: float = 100.0
 
 
 def _etichette_da_parole(parole) -> list:
@@ -250,7 +251,8 @@ def _esegui(t, argomenti, timeout=120):
     cmd = [exe] + argomenti
     if dati:
         cmd += ['--tessdata-dir', dati]
-    opz = {}
+    # un solo thread: più letture insieme non si rubano il processore a vicenda
+    opz = {'env': dict(os.environ, OMP_THREAD_LIMIT='1')}
     if os.name == 'nt':
         opz['creationflags'] = 0x08000000          # CREATE_NO_WINDOW: niente finestre nere
     return subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace',
@@ -300,8 +302,28 @@ def parole_ocr(img) -> list:
             else:                    # rot90 orario: (xr, yr) = (H - 1 - y, x)
                 x0, x1 = y, y + h
                 y0, y1 = H - (x + w), H - x
-            out.append(_Parola(testo, x0 / P.K, y0 / P.K, x1 / P.K, y1 / P.K, (giro,) + riga))
+            out.append(_Parola(testo, x0 / P.K, y0 / P.K, x1 / P.K, y1 / P.K, (giro,) + riga, conf))
     return out
+
+
+SOLO_LINEE = set("ILTHEFiltj1|/\\-_=+[](){}<>.,:;'\"!’‘“”—°*~^#")
+
+
+def parola_sicura(p) -> bool:
+    """Vero se il riquadro contiene davvero una scritta, e quindi si può togliere dai muri.
+    L'OCR legge come lettere anche gradini, finestre e spigoli («HI», «I|», «E»): si accettano
+    solo le parole con almeno tre lettere non fatte di sole linee e con la forma di una parola."""
+    lettere = [c for c in p.testo if c.isalnum()]
+    if len(lettere) < 3 or p.conf < 70:
+        return False
+    if sum(c not in SOLO_LINEE for c in lettere) < 2:
+        return False
+    w, h = p.x1 - p.x0, p.y1 - p.y0
+    if p.riga and p.riga[0] in (1, 3):      # scritta in verticale
+        w, h = h, w
+    if h <= 0:
+        return False
+    return 0.35 <= w / (len(p.testo) * h) <= 1.3
 
 
 # ------------------------------------------------------------------ uso
@@ -320,7 +342,7 @@ def etichette_pagina(path, i, img=None, vettoriale=False):
         except (OSError, subprocess.SubprocessError):
             ocr = []
         parole += ocr
-        riquadri = [(p.x0 * P.K, p.y0 * P.K, p.x1 * P.K, p.y1 * P.K) for p in ocr]
+        riquadri = [(p.x0 * P.K, p.y0 * P.K, p.x1 * P.K, p.y1 * P.K) for p in ocr if parola_sicura(p)]
     return _senza_doppioni(_etichette_da_parole(parole)), riquadri
 
 

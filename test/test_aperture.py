@@ -100,7 +100,7 @@ def test_stanza_chiusa_non_viene_divisa():
     libero = np.zeros((400, 400), np.uint8)
     libero[20:380, 20:380] = 1                      # stanza 9 m × 9 m chiusa
     libero[100:110, 60:300] = 0                     # una linea dentro (es. un arredo)
-    assert not A.dividi_strettoie(libero, ppm).any()
+    assert not (A.chiudi_porte(1 - libero, ppm, [0.0, np.pi / 2]) & libero).any()
 
 
 def test_due_stanze_unite_da_porta_vengono_separate():
@@ -109,16 +109,16 @@ def test_due_stanze_unite_da_porta_vengono_separate():
     libero[20:280, 20:240] = 1
     libero[20:280, 250:480] = 1
     libero[130:166, 240:250] = 1                    # porta di 0,9 m senza linea
-    linee = A.dividi_strettoie(libero, ppm)
+    linee = A.chiudi_porte(1 - libero, ppm, [0.0, np.pi / 2]) & libero
     ys, xs = np.nonzero(linee)
-    assert len(xs) and xs.min() >= 225 and xs.max() <= 265 and ys.min() >= 120 and ys.max() <= 176
+    assert len(xs) and xs.min() == 240 and xs.max() == 249 and ys.min() == 130 and ys.max() == 165
 
 
 def test_corridoio_largo_quanto_la_porta_non_si_divide():
     ppm = 40
     libero = np.zeros((200, 800), np.uint8)
     libero[50:98, 20:780] = 1                       # corridoio 1,2 m × 19 m
-    assert not A.dividi_strettoie(libero, ppm).any()
+    assert not (A.chiudi_porte(1 - libero, ppm, [0.0, np.pi / 2]) & libero).any()
 
 
 # ------------------------------------------------------------ clic sulla stanza e limiti

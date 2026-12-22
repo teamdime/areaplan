@@ -15,6 +15,7 @@ import numpy as np
 import cv2
 
 from . import aperture as A
+from . import contorni as K
 
 # soglie (in metri reali, salvo dove indicato in pixel a 200 dpi, cioè su carta)
 MIN_M2 = 0.25          # sotto questa superficie non è un vano
@@ -59,6 +60,19 @@ def _larghezza_px(m):
     return 2 * float(d.max())
 
 
+PARTE_LARGA_MIN = 0.35         # di un vano, almeno questa parte è larga più di MIN_LARGH
+
+
+def _parte_larga(m, r):
+    """Frazione della maschera coperta da dischi di raggio r che ci stanno dentro."""
+    q = np.pad(m, 1)
+    largo = (cv2.distanceTransform(q, cv2.DIST_L2, 5) >= r).astype(np.uint8)
+    if not largo.any():
+        return 0.0
+    d = cv2.distanceTransform(1 - largo, cv2.DIST_L2, 5)
+    return float(((d <= r + 0.5) & (q > 0)).sum() / q.sum())
+
+
 def _riempi_buchi_piccoli(m, max_px):
     m = np.pad(m, 1)
     cs, hi = cv2.findContours(m, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
@@ -75,42 +89,143 @@ def muri_e_confini(img, ppm, limiti=(), porte=True, scritte=()):
     scritte: riquadri (x0, y0, x1, y1, in pixel) delle parole lette con l'OCR."""
     ink = (img < 128).astype(np.uint8)
     muri, _ = separa_testo(ink)
-    muri = togli_scritte(muri, scritte)
+    muri = togli_blocchi_di_testo(togli_scritte(muri, scritte))
     for linea in limiti:
         pts = np.round(np.asarray(linea, np.float64)).astype(np.int32)
         if len(pts) >= 2:
             cv2.polylines(muri, [pts], False, 1, 2, lineType=cv2.LINE_8)
+    direzioni = K.direzioni_principali([(1 - muri).astype(np.uint8)], ppm)
+    muri = salda(muri, ppm, direzioni)
     if porte:
-        muri |= A.dividi_strettoie((1 - muri).astype(np.uint8), ppm)
+        muri = A.chiudi_porte(muri, ppm, direzioni)
     return muri
 
 
 SCRITTA_MAX_ALTEZZA_MM = 7     # una parola più alta di così non è una scritta di stanza
 
 
+def _tratti_lunghi(m, lunghezza, angoli=24):
+    """Pixel di m che stanno su un tratto dritto lungo almeno `lunghezza` pixel: i muri, non
+    le lettere."""
+    r = int(np.ceil(lunghezza / 2))
+    q = np.pad(m, r + 1)
+    out = np.zeros_like(q)
+    for a in np.arange(angoli) * np.pi / angoli:
+        k = np.zeros((2 * r + 1,) * 2, np.uint8)
+        dx, dy = np.cos(a) * r, np.sin(a) * r
+        cv2.line(k, (int(round(r - dx)), int(round(r - dy))), (int(round(r + dx)), int(round(r + dy))), 1, 1)
+        out |= cv2.morphologyEx(q, cv2.MORPH_OPEN, k)
+    return out[r + 1:-r - 1, r + 1:-r - 1]
+
+
 def togli_scritte(muri, scritte, margine=2, dpi=200):
-    """Toglie dai muri i segni che stanno tutti dentro una parola letta con l'OCR (come il
-    programma precedente): una scritta che tocca un muro non divide più la stanza.
-    I segni che escono dal riquadro (muri veri) restano."""
-    if not len(scritte):
-        return muri
+    """Toglie dai muri le parole lette con l'OCR (come il programma precedente), anche quando
+    toccano un muro: dentro il riquadro della parola restano solo i tratti dritti più lunghi
+    delle lettere."""
     H, W = muri.shape
     alt_max = SCRITTA_MAX_ALTEZZA_MM * dpi / 25.4
-    n, lab, st, _ = cv2.connectedComponentsWithStats(muri, connectivity=8)
-    togli = np.zeros(n, bool)
+    out = muri.copy()
     for x0, y0, x1, y1 in scritte:
-        if min(x1 - x0, y1 - y0) > alt_max:
+        alta = min(x1 - x0, y1 - y0)
+        if alta > alt_max or alta < 4:
             continue
         a, b = max(0, int(x0) - margine), min(W, int(np.ceil(x1)) + margine)
         c, d = max(0, int(y0) - margine), min(H, int(np.ceil(y1)) + margine)
-        if a >= b or c >= d:
+        if a >= b or c >= d or not out[c:d, a:b].any():
             continue
-        for k in np.unique(lab[c:d, a:b]):
-            if k and st[k, 0] >= a and st[k, 1] >= c and st[k, 0] + st[k, 2] <= b and st[k, 1] + st[k, 3] <= d:
-                togli[k] = True
-    if not togli.any():
-        return muri
-    return (muri & ~togli[lab]).astype(np.uint8)
+        # si guarda anche attorno: un muro che attraversa il riquadro continua fuori
+        l = 1.6 * alta + 2 * margine
+        g = int(np.ceil(l))
+        a2, b2, c2, d2 = max(0, a - g), min(W, b + g), max(0, c - g), min(H, d + g)
+        lunghi = _tratti_lunghi(muri[c2:d2, a2:b2], l)[c - c2:d - c2, a - a2:b - a2]
+        out[c:d, a:b] &= cv2.dilate(lunghi, np.ones((3, 3), np.uint8))
+    return out
+
+
+BLOCCO_TESTO_MAX_MM = 5       # altezza massima di una scritta con le lettere attaccate fra loro
+
+
+def togli_blocchi_di_testo(muri, dpi=200):
+    """Toglie le scritte con le lettere attaccate fra loro (una macchia sola, isolata): sono
+    strisce basse fatte quasi solo di tratti corti, mentre un tramezzo è fatto di linee lunghe."""
+    n, lab, st, _ = cv2.connectedComponentsWithStats(muri, connectivity=8)
+    mm = dpi / 25.4
+    out = muri.copy()
+    for k in range(1, n):
+        x, y, w, h, a = st[k]
+        if max(w, h) <= TESTO_MAX_PX or max(w, h) > 60 * mm or a > 0.85 * w * h:
+            continue
+        m = (lab[y:y + h, x:x + w] == k).astype(np.uint8)
+        ys, xs = np.nonzero(m)
+        _, (p, q), _ = cv2.minAreaRect(np.column_stack([xs, ys]).astype(np.float32))
+        alta = min(p, q) + 1
+        if not 6 <= alta <= BLOCCO_TESTO_MAX_MM * mm or max(p, q) < 2.2 * alta:
+            continue
+        if _tratti_lunghi(m, 2 * alta).sum() < 0.4 * a:
+            out[y:y + h, x:x + w] &= 1 - m
+    return out
+
+
+PONTE_M = 0.12                # interruzioni del muro più corte di così sono difetti del disegno
+PONTE_MIN_PX, PONTE_MAX_PX = 4, 8
+
+
+def _linea(lunghezza, angolo):
+    l = int(lunghezza) | 1
+    k = np.zeros((l, l), np.uint8)
+    c = (l - 1) / 2
+    dx, dy = np.cos(angolo) * c, np.sin(angolo) * c
+    cv2.line(k, (int(round(c - dx)), int(round(c - dy))), (int(round(c + dx)), int(round(c + dy))), 1, 1)
+    return k
+
+
+def salda(muri, ppm, direzioni):
+    """Chiude le piccole interruzioni delle linee: un buco di pochi pixel non deve far entrare
+    la stanza dentro il muro. (Il programma precedente ispessiva tutti i muri; qui si uniscono
+    solo due pezzi della stessa linea, così gradini, angoli e facce restano al loro posto.)"""
+    l = int(round(min(PONTE_MAX_PX, max(PONTE_MIN_PX, PONTE_M * ppm)))) + 1
+    m = 2 * l + 4
+    q = np.pad(muri, m)
+    out = q.copy()
+    for a in direzioni:
+        tratti = cv2.morphologyEx(q, cv2.MORPH_OPEN, _linea(1.5 * l, a))
+        out |= cv2.morphologyEx(tratti, cv2.MORPH_CLOSE, _linea(l, a))
+    return out[m:-m, m:-m]
+
+
+OCCHIELLO_MAX_PX = 20         # il bianco chiuso dentro una lettera o un numero (4, 6, a, B...)
+
+
+def unisci_occhielli(lab, st, sottile):
+    """Il bianco dentro le lettere che toccano un muro è circondato dalla stanza quasi da ogni
+    lato: fa parte della stanza (le celle dentro i muri invece la vedono da un lato solo)."""
+    H, W = lab.shape
+    piccoli = np.nonzero((np.maximum(st[:, 2], st[:, 3]) <= OCCHIELLO_MAX_PX) & (st[:, 4] >= 3))[0]
+    r = sottile + 1
+    cambi = []
+    for i in piccoli:
+        if i == 0:
+            continue
+        x, y, w, h, _ = st[i]
+        x0, y0, x1, y1 = max(0, x - r), max(0, y - r), min(W, x + w + r), min(H, y + h + r)
+        z = lab[y0:y1, x0:x1]
+        m = (z == i).astype(np.uint8)
+        fuori = cv2.dilate(m, np.ones((2 * r + 1,) * 2, np.uint8)) & (1 - cv2.dilate(m, np.ones((2 * r - 1,) * 2, np.uint8)))
+        v = z[fuori > 0]
+        v = v[v != i]
+        if not len(v):
+            continue
+        k = np.bincount(v)
+        k[0] = 0
+        g = int(k.argmax())
+        if k[g] >= 0.6 * len(v) and st[g, 4] > 20 * st[i, 4]:
+            cambi.append((i, g))
+    for i, g in cambi:
+        x, y, w, h, _ = st[i]
+        z = lab[y:y + h, x:x + w]
+        z[z == i] = g
+        st[i, 4] = 0
+    return lab
 
 
 def simboli_circolari(ink, dpi=200):
@@ -147,6 +262,8 @@ def trova_vani(img, ppm, limiti=(), porte=True, scritte=()):
     muri = muri_e_confini(img, ppm, limiti, porte, scritte)
     libero = (1 - muri).astype(np.uint8)
     n, lab, st, _ = cv2.connectedComponentsWithStats(libero, connectivity=4)
+    sottile = K.spessore_sottile((img < 128).astype(np.uint8))
+    lab = unisci_occhielli(lab, st, sottile)
     m2 = st[:, 4] / ppm ** 2
     bordo = (st[:, 0] == 0) | (st[:, 1] == 0) | (st[:, 0] + st[:, 2] >= W) | (st[:, 1] + st[:, 3] >= H)
     bordo[0] = True     # etichetta 0 = muri
@@ -165,7 +282,11 @@ def trova_vani(img, ppm, limiti=(), porte=True, scritte=()):
             x, y, w, h, a = st[i]
             lati = int(x - bx0 <= tol_x) + int(bx1 - (x + w) <= tol_x) + int(y - by0 <= tol_y) + int(by1 - (y + h) <= tol_y)
             if lati >= 3 and w > 0.4 * (bx1 - bx0) and h > 0.4 * (by1 - by0):
-                candidati.append((a, i))
+                # l'esterno contiene l'edificio; una stanza sola (un box, una cantina) no
+                dentro = (st[:, 0] > x) & (st[:, 1] > y) & (st[:, 0] + st[:, 2] < x + w) & (st[:, 1] + st[:, 3] < y + h)
+                dentro[0] = False
+                if st[dentro, 4].sum() >= 0.03 * a or a > 0.35 * W * H:
+                    candidati.append((a, i))
         if candidati:
             esterno = max(candidati)[1]
             x, y, w, h, _ = st[esterno]
@@ -234,6 +355,8 @@ def trova_vani(img, ppm, limiti=(), porte=True, scritte=()):
             continue
         m = (lab[y:y + h, x:x + w] == i).astype(np.uint8)
         m = _riempi_buchi_piccoli(m, RIEMPI_PILASTRI_M2 * ppm ** 2)
+        if _parte_larga(m, MIN_LARGH / 2 * ppm) < PARTE_LARGA_MIN:
+            continue            # interno di un muro che si allarga solo in un angolo
         tipo = 'piccolo' if m2[i] < SOGLIA_PICCOLO else 'vano'
         vani.append(VanoPixel(m, int(x), int(y), tipo))
 
@@ -274,6 +397,7 @@ def trova_vani(img, ppm, limiti=(), porte=True, scritte=()):
             if bordo_v.sum() and (cont & bordo_v).sum() / bordo_v.sum() > SOGLIA_CORTILE:
                 v.tipo = 'cortile'
     info['ppm'] = ppm
+    info['sottile'] = sottile
     return vani, info
 
 
