@@ -16,6 +16,7 @@ import numpy as np
 import cv2
 
 from . import aperture as A
+from .ante import porte_con_anta
 from . import contorni as K
 
 # soglie (in metri reali, salvo dove indicato in pixel a 200 dpi, cioè su carta)
@@ -79,9 +80,10 @@ def inchiostro(img):
 TRATTEGGIO_MAX_M = 1.6         # un trattino di una linea tratteggiata non è più lungo di così
 
 
-def unisci_tratteggi(ink, ppm, dpi=200):
+def unisci_tratteggi(ink, ppm, dpi=200, intere=False):
     """Le linee tratteggiate (finestre, confini, muri di altre unità) diventano continue: trattini
-    dritti, sottili, sulla stessa retta e con intervalli regolari. Restituisce le linee aggiunte."""
+    dritti, sottili, sulla stessa retta e con intervalli regolari. Restituisce le linee aggiunte
+    (intere: anche la parte che passa sui trattini)."""
     out = np.zeros_like(ink)
     n, lab, st, cen = cv2.connectedComponentsWithStats(ink, connectivity=8)
     lmax = max(TRATTEGGIO_MAX_M * ppm, 12 * dpi / 25.4)
@@ -142,7 +144,17 @@ def unisci_tratteggi(ink, ppm, dpi=200):
                     continue
                 qx, qy = ix[dentro][tocca[0]], iy[dentro][tocca[0]]
             cv2.line(out, (int(round(px)), int(round(py))), (int(round(qx)), int(round(qy))), 1, 2, lineType=cv2.LINE_8)
-    return out & (1 - ink)
+    return out if intere else out & (1 - ink)
+
+
+def _muri_a_trattini(ink, tratteggi):
+    """Macchie fatte soprattutto di trattini uniti in linea: sono muri, anche se piccole come una
+    lettera."""
+    n, S = cv2.connectedComponents(ink, connectivity=8)
+    vicino = cv2.dilate(tratteggi, np.ones((3, 3), np.uint8)) & ink
+    si = np.bincount(S.ravel(), vicino.ravel(), n) >= 0.6 * np.bincount(S.ravel(), minlength=n)
+    si[0] = False
+    return si[S].astype(np.uint8)
 
 
 RIGA_DRITTA_MM = 30            # nessuna scritta forma un tratto dritto continuo così lungo
@@ -215,8 +227,14 @@ def muri_e_confini(img, ppm, limiti=(), porte=True, scritte=(), dpi=200):
     ink = inchiostro(img)
     for x0, y0, x1, y1 in simboli_circolari(ink, dpi):      # la rosa dei venti non è un muro
         ink[y0:y1, x0:x1] = 0
-    ink |= unisci_tratteggi(ink, ppm, dpi)
-    dritti = su_riga_dritta(ink, dpi)
+    if porte and ppm >= PORTE_MIN_PPM:
+        ante, chiusure, _ = porte_con_anta(ink, ppm, scritte,
+                                           K.direzioni_principali([(1 - ink).astype(np.uint8)], ppm),
+                                           lambda m: unisci_tratteggi(m, ppm, dpi))
+        ink = (ink & (1 - ante)) | chiusure
+    tratteggi = unisci_tratteggi(ink, ppm, dpi, intere=True)
+    ink |= tratteggi
+    dritti = su_riga_dritta(ink, dpi) | _muri_a_trattini(ink, tratteggi)
     muri, _ = separa_testo(ink, dritti)
     muri = togli_blocchi_di_testo(togli_scritte(muri, scritte, dpi=dpi), dpi, dritti=dritti)
     for linea in limiti:
@@ -225,6 +243,8 @@ def muri_e_confini(img, ppm, limiti=(), porte=True, scritte=(), dpi=200):
             cv2.polylines(muri, [pts], False, 1, 2, lineType=cv2.LINE_8)
     muri = togli_retini(muri, ppm, K.spessore_sottile(ink), dpi)
     direzioni = K.direzioni_principali([(1 - muri).astype(np.uint8)], ppm)
+    if porte and ppm >= PORTE_MIN_PPM:
+        muri = A.togli_pilastrini(muri, ppm, direzioni)
     muri = salda(muri, ppm, direzioni)
     if porte and ppm >= PORTE_MIN_PPM:
         muri = chiudi_portoni(A.chiudi_porte(muri, ppm, direzioni), ppm, direzioni)

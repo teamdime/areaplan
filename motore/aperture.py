@@ -171,25 +171,57 @@ def _stipite(muri, S, st, c, ppm, direzioni):
         return False
     a = min(vicine, key=lambda d: abs((a - d + np.pi / 2) % np.pi - np.pi / 2))
     dx, dy = np.cos(a), np.sin(a)
-    H, W = muri.shape
     lungo = (xs - px) * dx + (ys - py) * dy
     for verso, capo in ((1, lungo.max()), (-1, -lungo.min())):
         ux, uy = dx * verso, dy * verso
         qx, qy = px + ux * (capo + 2), py + uy * (capo + 2)
-        t = _raggio(muri, qx, qy, ux, uy, APERTURA_MAX_M * ppm)
-        if not np.isfinite(t) or t < 0.4 * ppm:
-            continue
-        # oltre il varco: inchiostro che prosegue nella stessa direzione, stretto di traverso
-        oltre = t + 0.2 * ppm
-        fx, fy = qx + ux * oltre, qy + uy * oltre
-        for lato in range(-2, 3):
-            ix, iy = int(fx - uy * lato), int(fy + ux * lato)
-            if 0 <= ix < W and 0 <= iy < H and muri[iy, ix]:
-                su = _raggio(1 - muri, ix + 0.5, iy + 0.5, -uy, ux, 0.45 * ppm)
-                giu = _raggio(1 - muri, ix + 0.5, iy + 0.5, uy, -ux, 0.45 * ppm)
-                if su + giu <= 0.45 * ppm:
-                    return True
+        if _riprende(muri, qx, qy, ux, uy, ppm):
+            return True
     return False
+
+
+def _riprende(muri, qx, qy, ux, uy, ppm):
+    """Vero se dal punto, dopo un varco largo come una porta, comincia un muro che prosegue nella
+    stessa direzione (stretto di traverso)."""
+    H, W = muri.shape
+    t = _raggio(muri, qx, qy, ux, uy, APERTURA_MAX_M * ppm)
+    if not np.isfinite(t) or t < 0.4 * ppm:
+        return False
+    oltre = t + 0.2 * ppm
+    fx, fy = qx + ux * oltre, qy + uy * oltre
+    for lato in range(-2, 3):
+        ix, iy = int(fx - uy * lato), int(fy + ux * lato)
+        if 0 <= ix < W and 0 <= iy < H and muri[iy, ix]:
+            su = _raggio(1 - muri, ix + 0.5, iy + 0.5, -uy, ux, 0.45 * ppm)
+            giu = _raggio(1 - muri, ix + 0.5, iy + 0.5, uy, -ux, 0.45 * ppm)
+            if su + giu <= 0.45 * ppm:
+                return True
+    return False
+
+
+PILASTRINO_MAX_M = 0.45
+
+
+def togli_pilastrini(muri, ppm, direzioni=()):
+    """Via i simboli piccoli e isolati («H», quadratini, tondi): sono pilastri dentro un ambiente,
+    non capi di un muro. Restano se il muro riprende da tutte e due le parti."""
+    n, S, st, cen = cv2.connectedComponentsWithStats(muri, connectivity=8)
+    lato = np.maximum(st[:, 2], st[:, 3])
+    piccoli = (lato <= PILASTRINO_MAX_M * ppm) & (np.minimum(st[:, 2], st[:, 3]) >= 0.45 * lato)
+    via = np.zeros(n, bool)
+    senza = muri.copy()
+    for c in np.nonzero(piccoli)[0]:
+        if c == 0:
+            continue
+        x, y = cen[c] + 0.5
+        x0, y0, w, h, _ = st[c]
+        suo = S[y0:y0 + h, x0:x0 + w] == c
+        senza[y0:y0 + h, x0:x0 + w][suo] = 0
+        # il punto di partenza è il centro: il muro accanto, più vicino di una porta, non conta
+        via[c] = not any(all(_riprende(senza, x, y, v * np.cos(d), v * np.sin(d), ppm) for v in (1, -1))
+                         for d in direzioni)
+        senza[y0:y0 + h, x0:x0 + w][suo] = 1
+    return (muri & ~via[S]).astype(np.uint8)
 
 
 def _raggio(muri, x, y, dx, dy, massimo):

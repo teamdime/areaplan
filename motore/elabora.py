@@ -20,7 +20,7 @@ CONFERMATA = 'Confermata'
 ERRORE = 'Errore'
 STATI = (PRONTA, DA_CONTROLLARE, CONFERMATA, ERRORE)
 
-VERSIONE_MOTORE = 5        # cambia quando cambiano i contorni: le proposte salvate si rifanno
+VERSIONE_MOTORE = 6        # cambia quando cambiano i contorni: le proposte salvate si rifanno
 PPM_PROVVISORIO = 15.748  # 1:500, usato solo per trovare i vani se manca la scala
 
 

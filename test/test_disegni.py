@@ -347,3 +347,99 @@ def test_ultimo_locale_della_fila_con_muro_a_una_linea():
     assert in_punto(vani, 25.6, 10.6)[0].tipo == 'vano'
     assert in_punto(vani, 29.2, 10.6)[0].tipo == 'vano'
     assert in_punto(vani, 14.5, 17.2)[0].tipo == 'cortile'
+
+
+# ------------------------------------------------------------ porte disegnate con l'anta
+def _ruota(f, gradi):
+    h, w = f.img.shape
+    A = cv2.getRotationMatrix2D((20 * PPM, 15 * PPM), gradi, 1)
+    f.img = np.where(cv2.warpAffine(f.img, A, (w, h), flags=cv2.INTER_LINEAR, borderValue=255) < 150, 0, 255).astype(np.uint8)
+    return lambda x, y: tuple(A @ (x * PPM, y * PPM, 1) / PPM)
+
+
+CABINA = 2.43                # 1,5 x 1,8 m senza lo spessore delle linee
+
+
+def cabine(f, sbieco=0.0, tratto=None, n=8):
+    """Due file di cabine 1,5 x 1,8 m sui due lati di un corridoio largo 1,2 m; ogni porta è un
+    varco di 80 cm con in mezzo una lineetta (l'anta) che non tocca niente."""
+    riga = f.linea if tratto is None else (lambda *a: f.tratteggio(*a, *tratto))
+    x1 = 10 + 1.5 * n
+    for a in ((10, 10, x1, 10), (x1, 10, x1, 14.8), (10, 14.8, x1, 14.8), (10, 10, 10, 14.8)):
+        f.linea(*a)
+    centri = []
+    for y, fuori in ((11.8, 10), (13.0, 14.8)):
+        for k in range(n):
+            x = 10 + 1.5 * k
+            if k:
+                riga(x, fuori, x, y)
+            f.linea(x, y, x + 0.35, y), f.linea(x + 1.15, y, x + 1.5, y)
+            f.linea(x + 0.75 - sbieco, y - 0.3, x + 0.75 + sbieco, y + 0.3)
+            centri.append((x + 0.4, (y + fuori) / 2))
+    return centri
+
+
+@pytest.mark.parametrize('gradi', [0, 7, 30])
+@pytest.mark.parametrize('sbieco', [0.0, 0.08])
+def test_cabine_con_l_anta_in_mezzo_al_varco_sono_intere(gradi, sbieco):
+    """Una cabina non finisce sull'anta e non si unisce al corridoio."""
+    f = Foglio()
+    centri = cabine(f, sbieco)
+    dove = _ruota(f, gradi)
+    vani = f.vani()
+    for c in centri:
+        v = in_punto(vani, *dove(*c))
+        assert len(v) == 1 and m2(v[0]) == pytest.approx(CABINA, rel=0.05), c
+    corridoio = in_punto(vani, *dove(10.2, 12.4))
+    assert len(corridoio) == 1 and m2(corridoio[0]) == pytest.approx(13.5, rel=0.05)
+
+
+def test_cabine_divise_da_muri_a_trattini():
+    """I divisori corti fatti di trattini sono muri, non lettere da cancellare."""
+    f = Foglio()
+    centri = cabine(f, tratto=(0.3, 0.1))
+    vani = f.vani()
+    for c in centri:
+        v = in_punto(vani, *c)
+        assert len(v) == 1 and m2(v[0]) == pytest.approx(CABINA, rel=0.05), c
+
+
+def test_pilastrini_isolati_non_dividono_il_corridoio():
+    f = Foglio()
+    f.rett(5, 10, 25, 12)
+    for x in (9, 13, 17, 21):               # pilastrini a forma di H vicini al muro
+        f.linea(x, 11.6, x, 11.8), f.linea(x + 0.2, 11.6, x + 0.2, 11.8), f.linea(x, 11.7, x + 0.2, 11.7)
+    vani = f.vani()
+    assert len({id(in_punto(vani, x, 10.7)[0]) for x in (6, 11, 15, 19, 24)}) == 1
+
+
+def test_lineetta_in_mezzo_alla_stanza_non_chiude_niente():
+    """Senza un varco fra due pezzi di muro una lineetta non è una porta."""
+    f = Foglio()
+    f.rett(10, 10, 14, 13)
+    f.linea(12, 11.2, 12, 11.8)
+    v = in_punto(f.vani(), 11, 11)
+    assert len(v) == 1 and m2(v[0]) == pytest.approx(12, rel=0.06)
+
+
+def test_ultimo_pezzo_di_un_muro_interrotto_non_e_un_anta():
+    """Un muro disegnato a tratti arriva contro un altro muro interrotto: resta un muro."""
+    f = Foglio()
+    f.rett(10, 10, 20, 16)
+    f.linea(15, 10, 15, 15.25), f.linea(15, 15.37, 15, 15.93)
+    f.cancella(14.6, 15.95, 15.4, 16.1)
+    f.linea(14.6, 16, 14.92, 16), f.linea(15.08, 16, 15.4, 16)
+    vani = f.vani()
+    for x in (12, 18):
+        v = in_punto(vani, x, 13)
+        assert len(v) == 1 and m2(v[0]) == pytest.approx(30, rel=0.05), x
+
+
+def test_porta_con_anta_e_testata_con_un_pixel_mancante():
+    """Muro a due linee con la testata interrotta: la stanza non entra dentro il muro."""
+    f = Foglio(spessore=1)
+    stanze = casa(f)
+    f.varco(15.2, 9.5, 15.6, 10.4)
+    f.linea(15.05, 9.95, 15.75, 9.95)
+    f.img[int(9.5 * PPM), int(15.42 * PPM)] = 255
+    controlla(f, stanze)
