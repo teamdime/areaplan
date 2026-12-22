@@ -143,12 +143,24 @@ def unisci_tratteggi(ink, ppm, dpi=200):
     return out & (1 - ink)
 
 
-def separa_testo(ink):
-    """Toglie dall'inchiostro le componenti piccole (testo, numeri, pilastri isolati)."""
+RIGA_DRITTA_MM = 15            # nessuna scritta forma un tratto dritto continuo così lungo
+
+
+def su_riga_dritta(ink, dpi=200):
+    """Pixel che stanno su un tratto dritto e lungo: pezzi di muro, anche se la scansione li ha
+    ridotti in briciole che da sole sembrerebbero lettere."""
+    return _tratti_lunghi(ink, RIGA_DRITTA_MM * dpi / 25.4)
+
+
+def separa_testo(ink, dritti=None):
+    """Toglie dall'inchiostro le componenti piccole (testo, numeri, pilastri isolati).
+    dritti: risultato di su_riga_dritta, per non togliere le briciole dei muri."""
     n, l, st, _ = cv2.connectedComponentsWithStats(ink, connectivity=8)
     w, h = st[:, 2], st[:, 3]
     piccole = (np.maximum(w, h) <= TESTO_MAX_PX) & (np.minimum(w, h) >= TESTO_MIN_PX)
     piccole[0] = False
+    if dritti is not None:
+        piccole &= np.bincount(l.ravel(), dritti.ravel(), n) < 0.7 * st[:, 4]
     # un pezzetto dritto in continuazione di un muro, oltre una piccola interruzione, è muro
     grandi = (~piccole)[l] & (ink > 0)
     vicino = cv2.dilate(grandi.astype(np.uint8), np.ones((7, 7), np.uint8))
@@ -199,9 +211,9 @@ def muri_e_confini(img, ppm, limiti=(), porte=True, scritte=()):
     scritte: riquadri (x0, y0, x1, y1, in pixel) delle parole lette con l'OCR."""
     ink = inchiostro(img)
     ink |= unisci_tratteggi(ink, ppm)
-    muri, _ = separa_testo(ink)
-    muri = togli_scritte(muri, scritte)
-    muri = togli_blocchi_di_testo(muri)
+    dritti = su_riga_dritta(ink)
+    muri, _ = separa_testo(ink, dritti)
+    muri = togli_blocchi_di_testo(togli_scritte(muri, scritte), dritti=dritti)
     for linea in limiti:
         pts = np.round(np.asarray(linea, np.float64)).astype(np.int32)
         if len(pts) >= 2:
@@ -219,6 +231,14 @@ SCRITTA_MAX_ALTEZZA_MM = 7     # una parola più alta di così non è una scritt
 def _tratti_lunghi(m, lunghezza, angoli=24):
     """Pixel di m che stanno su un tratto dritto lungo almeno `lunghezza` pixel: i muri, non
     le lettere."""
+    if lunghezza >= 40:
+        # a metà risoluzione: una linea obliqua della scansione è seghettata, non perfetta al pixel
+        h, w = m.shape
+        q = np.pad(m, ((0, h % 2), (0, w % 2)))
+        q = np.maximum(np.maximum(q[::2, ::2], q[1::2, ::2]), np.maximum(q[::2, 1::2], q[1::2, 1::2]))
+        l = _tratti_lunghi(np.ascontiguousarray(q), lunghezza / 2, max(angoli, int(np.pi * lunghezza / 8)))
+        l = np.repeat(np.repeat(l, 2, 0), 2, 1)[:h, :w]
+        return cv2.dilate(l, np.ones((3, 3), np.uint8)) & m
     r = int(np.ceil(lunghezza / 2))
     q = np.pad(m, r + 1)
     out = np.zeros_like(q)
@@ -263,12 +283,12 @@ def _sembra_testo(m, dpi=200):
     ys, xs = np.nonzero(m)
     _, (p, q), _ = cv2.minAreaRect(np.column_stack([xs, ys]).astype(np.float32))
     alta, lunga = min(p, q) + 1, max(p, q) + 1
-    if not 6 <= alta <= BLOCCO_TESTO_MAX_MM * dpi / 25.4 or lunga < 1.2 * alta or m.sum() > 0.85 * alta * lunga:
+    if not 6 <= alta <= BLOCCO_TESTO_MAX_MM * dpi / 25.4 or not 1.2 * alta <= lunga <= 12 * alta or m.sum() > 0.85 * alta * lunga:
         return False
     return _tratti_lunghi(m, min(2.0, 0.9 * lunga / alta) * alta if lunga < 2.2 * alta else 2 * alta).sum() < 0.55 * m.sum()
 
 
-def togli_blocchi_di_testo(muri, dpi=200):
+def togli_blocchi_di_testo(muri, dpi=200, dritti=None):
     """Toglie le scritte con le lettere attaccate fra loro (una macchia sola): isolate, oppure
     attaccate a un muro in un punto solo."""
     mm = dpi / 25.4
@@ -279,6 +299,8 @@ def togli_blocchi_di_testo(muri, dpi=200):
         if max(w, h) <= TESTO_MAX_PX or max(w, h) > 60 * mm or a > 0.85 * w * h:
             continue
         m = (lab[y:y + h, x:x + w] == k).astype(np.uint8)
+        if dritti is not None and (dritti[y:y + h, x:x + w] & m).sum() >= 0.7 * a:
+            continue
         if _sembra_testo(m, dpi):
             out[y:y + h, x:x + w] &= 1 - m
     # scritte che toccano un muro: ciò che resta togliendo i tratti lunghi
@@ -292,6 +314,8 @@ def togli_blocchi_di_testo(muri, dpi=200):
         x0, y0 = max(0, x - 2), max(0, y - 2)
         m = (lab[y0:y + h + 2, x0:x + w + 2] == k).astype(np.uint8)
         if not _sembra_testo(m, dpi):
+            continue
+        if dritti is not None and (dritti[y0:y + h + 2, x0:x + w + 2] & m).sum() >= 0.7 * a:
             continue
         attorno = cv2.dilate(m, np.ones((5, 5), np.uint8)) & (1 - m) & out[y0:y + h + 2, x0:x + w + 2]
         if cv2.connectedComponents(attorno, connectivity=8)[0] - 1 <= 1:
@@ -410,6 +434,35 @@ def _esterno(muri, st, bordo, H, W):
     return max(candidati)[1] if candidati else -1
 
 
+def _cornice(ink):
+    """Riquadro (x0, y0, x1, y1) della cornice del disegno: un grande rettangolo in squadra col
+    foglio con i quattro lati tracciati. None se non c'è."""
+    H, W = ink.shape
+    d = cv2.dilate(ink, np.ones((3, 3), np.uint8)) > 0
+
+    def linee(conta, minimo):
+        v = np.nonzero(conta >= minimo)[0]
+        return [int(g.mean()) for g in np.split(v, np.nonzero(np.diff(v) > 3)[0] + 1)] if len(v) else []
+
+    righe, colonne = linee(d.sum(1), 0.5 * W), linee(d.sum(0), 0.4 * H)
+    migliore = None
+    for i, y0 in enumerate(righe):
+        for y1 in righe[i + 1:]:
+            if y1 - y0 < 0.4 * H:
+                continue
+            for j, x0 in enumerate(colonne):
+                for x1 in colonne[j + 1:]:
+                    if x1 - x0 < 0.5 * W:
+                        continue
+                    lati = (d[y0, x0:x1], d[y1, x0:x1], d[y0:y1, x0], d[y0:y1, x1])
+                    # il più piccolo che va bene: quello esterno può comprendere l'intestazione
+                    if min(float(q.mean()) for q in lati) >= 0.9:
+                        a = (x1 - x0) * (y1 - y0)
+                        if migliore is None or a < migliore[0]:
+                            migliore = (a, (x0, y0, x1, y1))
+    return migliore and migliore[1]
+
+
 def _sul_bordo(st, H, W):
     b = (st[:, 0] == 0) | (st[:, 1] == 0) | (st[:, 0] + st[:, 2] >= W) | (st[:, 1] + st[:, 3] >= H)
     b[0] = True         # etichetta 0 = muri
@@ -520,7 +573,7 @@ def _in_cerchio(ink, x0, y0, x1, y1, dpi=200):
     a, b, c, d = max(0, x0 - r), max(0, y0 - r), min(W, x1 + r), min(H, y1 + r)
     z = ink[b:d, a:c]
     cerchi = cv2.HoughCircles(cv2.GaussianBlur(z * 255, (3, 3), 0), cv2.HOUGH_GRADIENT, 1.5, 4 * mm,
-                              param1=100, param2=22, minRadius=int(3.5 * mm), maxRadius=int(23 * mm))
+                              param1=100, param2=22, minRadius=int(2.5 * mm), maxRadius=int(23 * mm))
     if cerchi is None:
         return False
     vicino = cv2.dilate(z, np.ones((5, 5), np.uint8))
@@ -531,12 +584,16 @@ def _in_cerchio(ink, x0, y0, x1, y1, dpi=200):
         ok = (u >= 0) & (v >= 0) & (u < z.shape[1]) & (v < z.shape[0])
         return vicino[v[ok], u[ok]].sum() / len(t)
 
+    gx, gy = (x0 + x1) / 2 - a, (y0 + y1) / 2 - b
     for cx, cy, rr in cerchi[0][:30]:
+        # il gruppo dev'essere dentro il cerchio, non solo lì vicino (l'ago può sporgere un po')
+        if np.hypot(cx - gx, cy - gy) > 0.8 * rr or max(x1 - x0, y1 - y0) > 2.8 * rr:
+            continue
         # il centro trovato può essere sbagliato di qualche pixel
         c, cx, cy, rr = max((coperto(cx + i, cy + j, rr + k), cx + i, cy + j, rr + k)
                             for i in (-3, 0, 3) for j in (-3, 0, 3) for k in (-3, 0, 3))
         # una linea sola: in un tratteggio fitto anche i cerchi vicini sarebbero coperti
-        if c >= 0.8 and max(coperto(cx, cy, rr - 9), coperto(cx, cy, rr + 9)) <= 0.45:
+        if c >= 0.8 and min(coperto(cx, cy, rr + d) for d in (-12, -9, -6, 6, 9, 12)) <= 0.45:
             return True
     return False
 
@@ -582,9 +639,18 @@ def trova_vani(img, ppm, limiti=(), porte=True, scritte=()):
     if esterno >= 0:
         x, y, w, h, _ = st[esterno]
         info['esterno'] = (int(x), int(y), int(x + w), int(y + h))
+    # confini del lotto e strade possono dividere l'esterno in tanti pezzi: resta la cornice
+    cornice = _cornice(inchiostro(img)) if esterno < 0 else None
+    if cornice:
+        info['esterno'] = cornice
+
+    def sulla_cornice(v):
+        h, w = v.maschera.shape
+        x0, y0, x1, y1 = cornice
+        return v.x - x0 <= 6 or v.y - y0 <= 6 or x1 - v.x - w <= 6 or y1 - v.y - h <= 6
 
     def fuori_disegno(i):
-        if esterno < 0:
+        if info['esterno'] is None:
             return False
         ex0, ey0, ex1, ey1 = info['esterno']
         x, y, w, h, _ = st[i]
@@ -690,6 +756,10 @@ def trova_vani(img, ppm, limiti=(), porte=True, scritte=()):
             cont = cv2.dilate(ext.astype(np.uint8), ker) & m
             bordo_v = m & (1 - cv2.erode(m, np.ones((3, 3), np.uint8)))
             if bordo_v.sum() and (cont & bordo_v).sum() / bordo_v.sum() > SOGLIA_CORTILE:
+                v.tipo = 'cortile'
+    elif cornice:
+        for v in vani:
+            if v.tipo == 'vano' and sulla_cornice(v):
                 v.tipo = 'cortile'
     info['ppm'] = ppm
     info['sottile'] = sottile

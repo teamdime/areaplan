@@ -59,7 +59,8 @@ def direzioni_principali(maschere, ppm):
             lun += list(q[s])
     if not ang:
         return []
-    ang, lun = np.array(ang), np.array(lun)
+    # la cornice del foglio è lunghissima: contano di più i tanti muri che poche linee lunghe
+    ang, lun = np.array(ang), np.minimum(lun, 15 * 200 / 25.4)
     passo = math.radians(0.5)
     n = int(round(math.pi / passo))
     h = np.bincount((ang / passo).round().astype(int) % n, lun, n)

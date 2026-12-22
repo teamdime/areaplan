@@ -149,6 +149,41 @@ def test_simbolo_del_nord_con_ago_fuori_dal_cerchio():
     assert not [v for v in vani if (v.x + v.maschera.shape[1] / 2) / PPM > 26]
 
 
+def test_stanze_piccole_accanto_al_simbolo_del_nord():
+    f = Foglio()
+    f.rett(26, 20, 29, 23), f.rett(29.2, 20, 32, 23)
+    cv2.circle(f.img, (int(35 * PPM), int(21.5 * PPM)), int(1.6 * PPM), 0, 2)
+    f.linea(35, 19.9, 35, 23.1), f.linea(33.4, 21.5, 36.6, 21.5)
+    vani = controlla(f, {'a': (27.5, 21.5, 9.0), 'b': (30.6, 21.5, 8.4)}, 0.08)
+    assert not in_punto(vani, 35.6, 21.0)
+
+
+@pytest.mark.parametrize('angolo', [15, -22, 37])
+def test_edificio_storto_dentro_la_cornice_del_foglio(angolo):
+    """La cornice del foglio non deve far passare i muri obliqui per linee di richiamo."""
+    f = Foglio(spessore=1)
+    stanze = casa(f)
+    f.varco(15.2, 9.5, 15.6, 10.4)
+    c = (15.3 * PPM, 12.3 * PPM)
+    M = cv2.getRotationMatrix2D(c, angolo, 1)
+    f.img = cv2.warpAffine(f.img, M, f.img.shape[::-1], borderValue=255)
+    f.rett(1, 1, 39, 29)
+    ruotate = {k: (*(M @ (x * PPM, y * PPM, 1) / PPM), a) for k, (x, y, a) in stanze.items()}
+    controlla(f, ruotate, 0.05)
+
+
+def test_confini_del_lotto_che_dividono_il_foglio():
+    """Se l'esterno è diviso in pezzi, l'intestazione resta esclusa e i terreni sono cortili."""
+    f = Foglio()
+    stanze = casa(f)
+    f.rett(1, 5, 39, 29)                    # cornice del disegno
+    f.rett(20, 1, 39, 4.5)                  # intestazione
+    f.linea(1, 20, 39, 24), f.linea(25, 5, 24, 22.42)
+    vani = controlla(f, stanze)
+    assert not in_punto(vani, 30, 3)
+    assert all(v.tipo == 'cortile' for v in in_punto(vani, 30, 10) + in_punto(vani, 5, 27))
+
+
 def test_gradini_fitti_non_sembrano_un_simbolo():
     ink = np.zeros((400, 400), np.uint8)
     ink[60:340:7, 60:340] = 1
