@@ -1,0 +1,181 @@
+"""Modi diversi di disegnare una planimetria: linee sottili e grigie, muri a due linee, porte
+tutte aperte, finestre tratteggiate, portoni, scritte con le lettere attaccate, simbolo del nord.
+I disegni sono generati qui, nessun dato personale."""
+import sys
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pytest
+
+RAD = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(RAD))
+
+from motore import vani as V  # noqa: E402
+
+PPM = 39.37                 # 1:200 a 200 dpi
+
+
+class Foglio:
+    """Disegna in metri su un foglio grande 40 x 30 m."""
+
+    def __init__(self, tono=0, spessore=2):
+        self.img = np.full((int(30 * PPM), int(40 * PPM)), 255, np.uint8)
+        self.tono, self.sp = tono, spessore
+
+    def linea(self, x0, y0, x1, y1):
+        p = [int(round(v * PPM)) for v in (x0, y0, x1, y1)]
+        cv2.line(self.img, p[:2], p[2:], self.tono, self.sp)
+
+    def tratteggio(self, x0, y0, x1, y1, pieno=0.35, vuoto=0.15):
+        n = np.hypot(x1 - x0, y1 - y0)
+        for t in np.arange(0, n, pieno + vuoto):
+            a, b = t / n, min(n, t + pieno) / n
+            self.linea(x0 + a * (x1 - x0), y0 + a * (y1 - y0), x0 + b * (x1 - x0), y0 + b * (y1 - y0))
+
+    def rett(self, x0, y0, x1, y1):
+        for a in ((x0, y0, x1, y0), (x1, y0, x1, y1), (x1, y1, x0, y1), (x0, y1, x0, y0)):
+            self.linea(*a)
+
+    def cancella(self, x0, y0, x1, y1):
+        q = [int(round(v * PPM)) for v in (x0, y0, x1, y1)]
+        self.img[q[1]:q[3], q[0]:q[2]] = 255
+
+    def varco(self, x0, y0, x1, y1):
+        """Porta aperta: via il muro, restano le due spallette."""
+        self.cancella(x0, y0, x1, y1)
+        if x1 - x0 > y1 - y0:
+            self.linea(x0, y0 + 0.05, x0, y1 - 0.05), self.linea(x1, y0 + 0.05, x1, y1 - 0.05)
+        else:
+            self.linea(x0 + 0.05, y0, x1 - 0.05, y0), self.linea(x0 + 0.05, y1, x1 - 0.05, y1)
+
+    def vani(self):
+        return V.trova_vani(self.img, PPM)[0]
+
+
+def in_punto(vani, x, y):
+    u, v = int(x * PPM), int(y * PPM)
+    r = []
+    for q in vani:
+        h, w = q.maschera.shape
+        if q.x <= u < q.x + w and q.y <= v < q.y + h and q.maschera[v - q.y, u - q.x]:
+            r.append(q)
+    return r
+
+
+def m2(v):
+    return v.pixel / PPM ** 2
+
+
+def casa(f):
+    """Muro esterno 10,6 x 8,6 m a due linee, tre stanze separate da muri a due linee."""
+    f.rett(10, 8, 20.6, 16.6)
+    f.rett(10.3, 8.3, 15.3, 16.3)           # stanza A 5 x 8
+    f.rett(15.5, 8.3, 20.3, 12.3)           # stanza B 4,8 x 4
+    f.rett(15.5, 12.5, 20.3, 16.3)          # stanza C 4,8 x 3,8
+    return {'A': (12, 14, 40.0), 'B': (19.5, 11.5, 19.2), 'C': (19.5, 15.5, 18.24)}
+
+
+def controlla(f, stanze, tolleranza=0.04):
+    vani = f.vani()
+    for nome, (x, y, attesa) in stanze.items():
+        t = in_punto(vani, x, y)
+        assert len(t) == 1, nome
+        assert abs(m2(t[0]) / attesa - 1) < tolleranza, (nome, m2(t[0]), attesa)
+    return vani
+
+
+@pytest.mark.parametrize('tono,spessore', [(0, 2), (0, 3), (110, 1), (165, 1), (190, 2)])
+def test_porte_tutte_aperte_con_linee_sottili_o_grigie(tono, spessore):
+    """Con le porte aperte i muri formano isole circondate da un solo spazio: restano muri."""
+    f = Foglio(tono, spessore)
+    stanze = casa(f)
+    f.varco(15.2, 9.5, 15.6, 10.4)
+    f.varco(15.2, 13.5, 15.6, 14.4)
+    f.varco(11.5, 7.9, 12.5, 8.4)
+    # le linee occupano un po' di superficie: il confronto è con lo spazio libero vero
+    chiusa = Foglio(tono, spessore)
+    casa(chiusa)
+    _, lab, st, _ = cv2.connectedComponentsWithStats((chiusa.img == 255).astype(np.uint8), connectivity=4)
+    vero = {n: (x, y, st[lab[int(y * PPM), int(x * PPM)], 4] / PPM ** 2) for n, (x, y, _) in stanze.items()}
+    controlla(f, vero, 0.015)
+
+
+def test_finestre_tratteggiate_non_aprono_la_stanza():
+    f = Foglio()
+    stanze = casa(f)
+    f.cancella(20.2, 9.3, 20.7, 11.3)
+    f.tratteggio(20.3, 9.3, 20.3, 11.3)
+    f.tratteggio(20.6, 9.3, 20.6, 11.3)
+    controlla(f, stanze)
+
+
+def test_stanza_con_un_lato_tutto_tratteggiato():
+    f = Foglio()
+    f.linea(10, 8, 18, 8), f.linea(10, 8, 10, 14), f.linea(10, 14, 18, 14)
+    f.tratteggio(18, 8, 18, 14)
+    controlla(f, {'portico': (14, 11, 48.0)})
+
+
+@pytest.mark.parametrize('largo', [2.4, 3.2])
+def test_portone_aperto_verso_l_esterno(largo):
+    """Un garage col portone aperto è un vano, e finisce sul filo interno del muro."""
+    f = Foglio()
+    f.rett(10, 8, 16.6, 14.6)
+    f.rett(10.3, 8.3, 16.3, 14.3)
+    f.varco(13.3 - largo / 2, 7.9, 13.3 + largo / 2, 8.4)
+    controlla(f, {'garage': (13, 12, 36.0)}, 0.05)
+
+
+def test_passaggio_largo_fra_due_stanze_resta_aperto():
+    f = Foglio()
+    casa(f)
+    f.varco(15.2, 8.9, 15.6, 11.7)
+    vani = f.vani()
+    a, b = in_punto(vani, 12, 14), in_punto(vani, 19.5, 11.5)
+    assert len(a) == 1 and a == b
+
+
+def test_simbolo_del_nord_con_ago_fuori_dal_cerchio():
+    f = Foglio()
+    stanze = casa(f)
+    cx, cy = 30, 20
+    for r in (2.0, 1.1):
+        cv2.circle(f.img, (int(cx * PPM), int(cy * PPM)), int(r * PPM), 0, 2)
+    f.linea(cx, cy - 2.4, cx, cy + 2.4)
+    f.linea(cx, cy - 2.4, cx + 0.8, cy + 0.9)
+    f.linea(cx + 0.8, cy + 0.9, cx, cy)
+    vani = controlla(f, stanze)
+    assert not [v for v in vani if (v.x + v.maschera.shape[1] / 2) / PPM > 26]
+
+
+def test_gradini_fitti_non_sembrano_un_simbolo():
+    ink = np.zeros((400, 400), np.uint8)
+    ink[60:340:7, 60:340] = 1
+    assert not V._in_cerchio(ink, 60, 60, 340, 340)
+
+
+@pytest.mark.parametrize('verticale', [False, True])
+def test_scritta_con_lettere_attaccate_non_spezza_la_stanza(verticale):
+    f = Foglio()
+    stanze = casa(f)
+    parola = np.zeros((40, 300), np.uint8)
+    x = 4
+    for c in 'SOGGIORNO':
+        cv2.putText(parola, c, (x, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, 1, 3)
+        x += cv2.getTextSize(c, cv2.FONT_HERSHEY_SIMPLEX, 0.8, 3)[0][0] - 1
+    parola = cv2.morphologyEx(parola, cv2.MORPH_CLOSE, np.ones((3, 5), np.uint8))
+    ys, xs = np.nonzero(parola)
+    parola = parola[ys.min():ys.max() + 1, xs.min():min(xs.max() + 1, int(4.6 * PPM))]
+    if verticale:
+        parola = np.rot90(parola)
+    h, w = parola.shape
+    y0, x0 = int(12.3 * PPM) - h // 2, int(12.8 * PPM) - w // 2
+    f.img[y0:y0 + h, x0:x0 + w][parola > 0] = 0
+    controlla(f, stanze)
+
+
+def test_pezzo_di_muro_non_sembra_testo():
+    muro = np.zeros((24, 120), np.uint8)
+    cv2.rectangle(muro, (3, 3), (116, 20), 1, 2)
+    assert not V._sembra_testo(muro)

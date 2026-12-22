@@ -33,7 +33,7 @@ ANELLO_CORTILE_PX = 4  # oltre una linea sottile si trova direttamente l'esterno
 SOGLIA_CORTILE = 0.25
 
 
-@dataclass
+@dataclass(eq=False)
 class VanoPixel:
     maschera: np.ndarray   # ritaglio binario
     x: int
@@ -45,12 +45,122 @@ class VanoPixel:
         return int(self.maschera.sum())
 
 
+def inchiostro(img):
+    """Pixel disegnati. Le scansioni in bianco e nero sono già nette; in quelle in grigi una
+    linea sottile può essere solo grigia: conta il contrasto con la carta lì attorno."""
+    scuro = img < 128
+    if ((img >= 128) & (img < 225)).sum() <= 0.02 * max(1, scuro.sum()):
+        return scuro.astype(np.uint8)
+    # tono della carta, zona per zona (anche con ombre o fondo grigio)
+    q = 8
+    piccola = cv2.resize(img, (max(1, img.shape[1] // q), max(1, img.shape[0] // q)), interpolation=cv2.INTER_AREA)
+    carta = cv2.blur(cv2.dilate(piccola, np.ones((9, 9), np.uint8)), (9, 9))
+    carta = np.maximum(carta, 0.7 * float(np.median(piccola)))
+    carta = cv2.resize(carta.astype(np.float32), (img.shape[1], img.shape[0]), interpolation=cv2.INTER_LINEAR)
+    forte = (img < 0.62 * carta).astype(np.uint8)
+    debole = (img < 0.84 * carta).astype(np.uint8)
+    # il grigio accanto a una linea scura è solo la sua sfumatura e non deve ingrossarla: vale
+    # solo dove la carta torna più chiara da tutti e due i lati (al centro di una linea) o dove è
+    # scuro almeno la metà del punto più scuro lì attorno (linee grigie larghe, angoli)
+    f = np.pad(img, 2, mode='edge').astype(np.int16)
+    c = f[2:-2, 2:-2]
+    cresta = (np.minimum(f[2:-2, :-4], f[2:-2, 4:]) - c > 18) | (np.minimum(f[:-4, 2:-2], f[4:, 2:-2]) - c > 18)
+    minimo = cv2.erode(img, np.ones((5, 5), np.uint8)).astype(np.float32)
+    corpo = (carta - img) >= 0.5 * (carta - minimo)
+    tenue = debole & (cresta | corpo).astype(np.uint8)
+    n, l, st, _ = cv2.connectedComponentsWithStats(forte | tenue, connectivity=8)
+    tieni = np.maximum(st[:, 2], st[:, 3]) >= 6
+    tieni[0] = False
+    return tieni[l].astype(np.uint8)
+
+
+TRATTEGGIO_MAX_M = 1.6         # un trattino di una linea tratteggiata non è più lungo di così
+
+
+def unisci_tratteggi(ink, ppm, dpi=200):
+    """Le linee tratteggiate (finestre, confini, muri di altre unità) diventano continue: trattini
+    dritti, sottili, sulla stessa retta e con intervalli regolari. Restituisce le linee aggiunte."""
+    out = np.zeros_like(ink)
+    n, lab, st, cen = cv2.connectedComponentsWithStats(ink, connectivity=8)
+    lmax = max(TRATTEGGIO_MAX_M * ppm, 12 * dpi / 25.4)
+    dim = np.maximum(st[:, 2], st[:, 3])
+    trat = []
+    for i in np.nonzero((dim >= 5) & (dim <= lmax))[0]:
+        if i == 0:
+            continue
+        x, y, w, h, a = st[i]
+        ys, xs = np.nonzero(lab[y:y + h, x:x + w] == i)
+        xs, ys = xs + x, ys + y
+        t = 0.5 * np.arctan2(2 * np.cov(xs, ys)[0, 1], np.var(xs) - np.var(ys))
+        dx, dy = np.cos(t), np.sin(t)
+        u = (xs - cen[i][0]) * dx + (ys - cen[i][1]) * dy
+        v = (ys - cen[i][1]) * dx - (xs - cen[i][0]) * dy
+        lun, spe = np.ptp(u) + 1, np.ptp(v) + 1
+        if spe > 6 or lun < 1.8 * spe or a < 0.6 * lun * min(spe, 2):
+            continue
+        trat.append((cen[i][0], cen[i][1], dx, dy, u.min(), u.max(), lun))
+    if len(trat) < 2:
+        return out
+    T = np.array(trat)
+    # ogni trattino guarda il più vicino in avanti e indietro sulla propria retta
+    vicino = np.full((len(T), 2), -1)
+    salto = np.full((len(T), 2), np.inf)
+    for i, (cx, cy, dx, dy, u0, u1, lun) in enumerate(T):
+        ex, ey = T[:, 0] - cx, T[:, 1] - cy
+        u, v = ex * dx + ey * dy, np.abs(ey * dx - ex * dy)
+        storto = np.abs(T[:, 2] * dy - T[:, 3] * dx)
+        ok = (v <= 1.5 + 0.02 * np.abs(u)) & (storto <= np.maximum(0.06, 2.0 / np.minimum(lun, T[:, 6])))
+        ok &= (T[:, 6] <= 6 * lun) & (lun <= 6 * T[:, 6])
+        ok[i] = False
+        for k, verso in enumerate((1, -1)):
+            capo = u1 if verso == 1 else -u0
+            g = verso * u - T[:, 6] / 2 - capo
+            buono = ok & (g > 0) & (g <= np.minimum(2.0 * np.maximum(lun, T[:, 6]), 0.5 * lmax))
+            if buono.any():
+                j = int(np.where(buono, g, np.inf).argmin())
+                vicino[i, k], salto[i, k] = j, g[j]
+    H, W = ink.shape
+    for i, (cx, cy, dx, dy, u0, u1, lun) in enumerate(T):
+        if (vicino[i] < 0).all():
+            continue
+        for k, verso in enumerate((1, -1)):
+            capo = u1 if verso == 1 else -u0
+            px, py = cx + verso * dx * capo, cy + verso * dy * capo
+            j = vicino[i, k]
+            if j >= 0:
+                qx, qy = T[j, 0], T[j, 1]
+            else:
+                # ultimo trattino: la linea arriva fino al muro, se è lì vicino
+                g = 1.6 * salto[i][1 - k] + 2
+                t = np.arange(2, g, 0.5)
+                ix, iy = (px + verso * dx * t).astype(int), (py + verso * dy * t).astype(int)
+                dentro = (ix >= 0) & (iy >= 0) & (ix < W) & (iy < H)
+                tocca = np.nonzero(ink[iy[dentro], ix[dentro]])[0]
+                if not len(tocca):
+                    continue
+                qx, qy = ix[dentro][tocca[0]], iy[dentro][tocca[0]]
+            cv2.line(out, (int(round(px)), int(round(py))), (int(round(qx)), int(round(qy))), 1, 2, lineType=cv2.LINE_8)
+    return out & (1 - ink)
+
+
 def separa_testo(ink):
     """Toglie dall'inchiostro le componenti piccole (testo, numeri, pilastri isolati)."""
     n, l, st, _ = cv2.connectedComponentsWithStats(ink, connectivity=8)
     w, h = st[:, 2], st[:, 3]
     piccole = (np.maximum(w, h) <= TESTO_MAX_PX) & (np.minimum(w, h) >= TESTO_MIN_PX)
     piccole[0] = False
+    # un pezzetto dritto in continuazione di un muro, oltre una piccola interruzione, è muro
+    grandi = (~piccole)[l] & (ink > 0)
+    vicino = cv2.dilate(grandi.astype(np.uint8), np.ones((7, 7), np.uint8))
+    for i in np.unique(l[(vicino > 0) & piccole[l]]):
+        x, y, a, b, area = st[i]
+        m = (l[y:y + b, x:x + a] == i).astype(np.uint8)
+        dritti = np.zeros_like(m)
+        q = np.pad(m, 9)
+        for k in (np.ones((1, 9), np.uint8), np.ones((9, 1), np.uint8)):
+            dritti |= cv2.morphologyEx(q, cv2.MORPH_OPEN, k)[9:-9, 9:-9]
+        if dritti.sum() >= 0.85 * area:
+            piccole[i] = False
     testo = piccole[l].astype(np.uint8)
     return ink & (1 - testo), testo
 
@@ -87,9 +197,11 @@ def muri_e_confini(img, ppm, limiti=(), porte=True, scritte=()):
     """Maschera dei muri usata per trovare i vani: inchiostro senza testo, più le linee
     tracciate dall'utente (limiti, in pixel) e le chiusure dei varchi delle porte.
     scritte: riquadri (x0, y0, x1, y1, in pixel) delle parole lette con l'OCR."""
-    ink = (img < 128).astype(np.uint8)
+    ink = inchiostro(img)
+    ink |= unisci_tratteggi(ink, ppm)
     muri, _ = separa_testo(ink)
-    muri = togli_blocchi_di_testo(togli_scritte(muri, scritte))
+    muri = togli_scritte(muri, scritte)
+    muri = togli_blocchi_di_testo(muri)
     for linea in limiti:
         pts = np.round(np.asarray(linea, np.float64)).astype(np.int32)
         if len(pts) >= 2:
@@ -97,7 +209,7 @@ def muri_e_confini(img, ppm, limiti=(), porte=True, scritte=()):
     direzioni = K.direzioni_principali([(1 - muri).astype(np.uint8)], ppm)
     muri = salda(muri, ppm, direzioni)
     if porte:
-        muri = A.chiudi_porte(muri, ppm, direzioni)
+        muri = chiudi_portoni(A.chiudi_porte(muri, ppm, direzioni), ppm, direzioni)
     return muri
 
 
@@ -145,24 +257,45 @@ def togli_scritte(muri, scritte, margine=2, dpi=200):
 BLOCCO_TESTO_MAX_MM = 5       # altezza massima di una scritta con le lettere attaccate fra loro
 
 
+def _sembra_testo(m, dpi=200):
+    """Una macchia bassa fatta quasi solo di tratti corti: lettere attaccate fra loro. Un pezzo
+    di muro invece, anche corto, è un tratto dritto per tutta la sua lunghezza."""
+    ys, xs = np.nonzero(m)
+    _, (p, q), _ = cv2.minAreaRect(np.column_stack([xs, ys]).astype(np.float32))
+    alta, lunga = min(p, q) + 1, max(p, q) + 1
+    if not 6 <= alta <= BLOCCO_TESTO_MAX_MM * dpi / 25.4 or lunga < 1.2 * alta or m.sum() > 0.85 * alta * lunga:
+        return False
+    return _tratti_lunghi(m, min(2.0, 0.9 * lunga / alta) * alta if lunga < 2.2 * alta else 2 * alta).sum() < 0.55 * m.sum()
+
+
 def togli_blocchi_di_testo(muri, dpi=200):
-    """Toglie le scritte con le lettere attaccate fra loro (una macchia sola, isolata): sono
-    strisce basse fatte quasi solo di tratti corti, mentre un tramezzo è fatto di linee lunghe."""
-    n, lab, st, _ = cv2.connectedComponentsWithStats(muri, connectivity=8)
+    """Toglie le scritte con le lettere attaccate fra loro (una macchia sola): isolate, oppure
+    attaccate a un muro in un punto solo."""
     mm = dpi / 25.4
     out = muri.copy()
+    n, lab, st, _ = cv2.connectedComponentsWithStats(muri, connectivity=8)
     for k in range(1, n):
         x, y, w, h, a = st[k]
         if max(w, h) <= TESTO_MAX_PX or max(w, h) > 60 * mm or a > 0.85 * w * h:
             continue
         m = (lab[y:y + h, x:x + w] == k).astype(np.uint8)
-        ys, xs = np.nonzero(m)
-        _, (p, q), _ = cv2.minAreaRect(np.column_stack([xs, ys]).astype(np.float32))
-        alta = min(p, q) + 1
-        if not 6 <= alta <= BLOCCO_TESTO_MAX_MM * mm or max(p, q) < 2.2 * alta:
-            continue
-        if _tratti_lunghi(m, 2 * alta).sum() < 0.4 * a:
+        if _sembra_testo(m, dpi):
             out[y:y + h, x:x + w] &= 1 - m
+    # scritte che toccano un muro: ciò che resta togliendo i tratti lunghi
+    lunghi = _tratti_lunghi(out, 9 * mm)
+    resto = out & (1 - cv2.dilate(lunghi, np.ones((3, 3), np.uint8)))
+    n, lab, st, _ = cv2.connectedComponentsWithStats(resto, connectivity=8)
+    for k in range(1, n):
+        x, y, w, h, a = st[k]
+        if max(w, h) < 2.5 * mm or max(w, h) > 25 * mm or a > 0.85 * w * h or a < 40:
+            continue
+        x0, y0 = max(0, x - 2), max(0, y - 2)
+        m = (lab[y0:y + h + 2, x0:x + w + 2] == k).astype(np.uint8)
+        if not _sembra_testo(m, dpi):
+            continue
+        attorno = cv2.dilate(m, np.ones((5, 5), np.uint8)) & (1 - m) & out[y0:y + h + 2, x0:x + w + 2]
+        if cv2.connectedComponents(attorno, connectivity=8)[0] - 1 <= 1:
+            out[y0:y + h + 2, x0:x + w + 2] &= 1 - m
     return out
 
 
@@ -254,43 +387,201 @@ def _dentro_simbolo(x, y, w, h, simboli, margine=2):
                for a, b, c, d in simboli)
 
 
+def _esterno(muri, st, bordo, H, W):
+    """Etichetta dello spazio attorno all'edificio (-1 se è quello che tocca il bordo del
+    foglio): arriva ad almeno 3 lati del riquadro del disegno."""
+    ys, xs = np.nonzero(muri.any(1))[0], np.nonzero(muri.any(0))[0]
+    if not len(xs):
+        return -1
+    bx0, bx1, by0, by1 = xs[0], xs[-1], ys[0], ys[-1]
+    tol_x, tol_y = 0.03 * (bx1 - bx0), 0.03 * (by1 - by0)
+    candidati = []
+    for i in range(1, len(st)):
+        if bordo[i]:
+            continue
+        x, y, w, h, a = st[i]
+        lati = int(x - bx0 <= tol_x) + int(bx1 - (x + w) <= tol_x) + int(y - by0 <= tol_y) + int(by1 - (y + h) <= tol_y)
+        if lati >= 3 and w > 0.4 * (bx1 - bx0) and h > 0.4 * (by1 - by0):
+            # l'esterno contiene l'edificio; una stanza sola (un box, una cantina) no
+            dentro = (st[:, 0] > x) & (st[:, 1] > y) & (st[:, 0] + st[:, 2] < x + w) & (st[:, 1] + st[:, 3] < y + h)
+            dentro[0] = False
+            if st[dentro, 4].sum() >= 0.03 * a or a > 0.35 * W * H:
+                candidati.append((a, i))
+    return max(candidati)[1] if candidati else -1
+
+
+def _sul_bordo(st, H, W):
+    b = (st[:, 0] == 0) | (st[:, 1] == 0) | (st[:, 0] + st[:, 2] >= W) | (st[:, 1] + st[:, 3] >= H)
+    b[0] = True         # etichetta 0 = muri
+    return b
+
+
+PORTONE_MAX_M = 3.6           # varco verso l'esterno: portoni, garage, vetrine
+
+
+def chiudi_portoni(muri, ppm, direzioni):
+    """Chiude i varchi larghi fra due teste di muro allineate quando dall'altra parte c'è
+    l'esterno: senza, un garage col portone aperto non sarebbe un vano. Il varco si chiude solo
+    se così si separa davvero un vano dall'esterno; fra due stanze interne resta aperto."""
+    H, W = muri.shape
+
+    def spazi(m):
+        n, lab, st, _ = cv2.connectedComponentsWithStats((1 - m).astype(np.uint8), connectivity=4)
+        fuori = _sul_bordo(st, H, W)
+        e = _esterno(m, st, fuori, H, W)
+        if e >= 0:
+            fuori[e] = True
+        return lab, st, fuori
+
+    lab, st, fuori = spazi(muri)
+    aperto = fuori[lab] & (muri == 0)
+    ys, xs = np.nonzero(muri)
+    if not len(xs):
+        return muri
+    x0, x1, y0, y1 = xs.min(), xs.max() + 1, ys.min(), ys.max() + 1
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    lato = int(np.hypot(x1 - x0, y1 - y0)) + 8
+    strisce = []
+    for a in direzioni[:4]:
+        c, s = np.cos(a), np.sin(a)
+        # foglio ruotato: il varco cercato è orizzontale
+        M = np.array([[c, s, lato / 2 - c * cx - s * cy], [-s, c, lato / 2 + s * cx - c * cy]])
+        dritto = min(abs(c), abs(s)) < 1e-3
+        if dritto:
+            M[:, 2] = np.round(M[:, 2])
+        R = cv2.warpAffine(muri, M, (lato, lato), flags=cv2.INTER_NEAREST if dritto else cv2.INTER_LINEAR)
+        if not dritto:
+            R = (cv2.warpAffine((muri * 255).astype(np.uint8), M, (lato, lato)) > 90).astype(np.uint8)
+        inv = cv2.invertAffineTransform(M)
+        for u0, v0, u1, v1 in _varchi(R, ppm):
+            q = np.array([[u0, v0, 1], [u1, v0, 1], [u1, v1, 1], [u0, v1, 1]], float) @ inv.T
+            m = q.mean(0).astype(int)
+            if 0 <= m[0] < W and 0 <= m[1] < H and aperto[m[1], m[0]]:
+                strisce.append(np.round(q).astype(np.int32))
+    if not strisce:
+        return muri
+    # si tengono solo le chiusure che separano un vano dall'esterno, dalla più stretta
+    strisce.sort(key=lambda q: np.hypot(*(q[1] - q[0])))
+    tutte = muri.copy()
+    for q in strisce:
+        cv2.fillPoly(tutte, [q], 1)
+    lab, st, fuori = spazi(tutte)
+    out = muri.copy()
+    for q in strisce:
+        z = q.astype(float)
+        n = (z[3] - z[0]) / max(1e-6, np.hypot(*(z[3] - z[0])))
+        meta = (z[0] + z[1]) / 2, (z[3] + z[2]) / 2
+        lati = []
+        for p, v in ((meta[0], -n), (meta[1], n)):
+            ix, iy = (np.round(p + 4 * v)).astype(int)
+            lati.append(int(lab[iy, ix]) if 0 <= ix < W and 0 <= iy < H else 0)
+        dentro = [i for i in lati if i and not fuori[i]]
+        if len(dentro) == 1 and any(i and fuori[i] for i in lati) and st[dentro[0], 4] >= 3 * ppm ** 2:
+            cv2.fillPoly(out, [q], 1)
+    return out
+
+
+def _varchi(R, ppm):
+    """Rettangoli (u0, v0, u1, v1) dei varchi orizzontali fra due teste di muro nell'immagine R."""
+    h, w = R.shape
+    smax, minimo, massimo = 0.65 * ppm, A.APERTURA_MAX_M * 0.8 * ppm, PORTONE_MAX_M * ppm
+    # altezza del tratto verticale d'inchiostro che passa per ogni pixel
+    d = np.diff(np.pad(R.astype(np.int8), ((1, 1), (0, 0))), axis=0)
+    cu, inizio = np.nonzero(d.T == 1)
+    _, fine = np.nonzero(d.T == -1)
+    alt = np.zeros((h, w), np.int32)
+    base = np.zeros((h, w), np.int32)
+    for u, i, f in zip(cu, inizio, fine):
+        alt[i:f, u] = f - i
+        base[i:f, u] = i
+    # tratti liberi orizzontali della lunghezza giusta fra due teste
+    e = np.diff(np.pad((1 - R).astype(np.int8), ((0, 0), (1, 1))), axis=1)
+    rv, ru0 = np.nonzero(e == 1)
+    _, ru1 = np.nonzero(e == -1)
+    ok = (ru0 > 0) & (ru1 < w) & (ru1 - ru0 >= minimo) & (ru1 - ru0 <= massimo)
+    rv, ru0, ru1 = rv[ok], ru0[ok], ru1[ok]
+    hs, hd = alt[rv, ru0 - 1], alt[rv, ru1]
+    # testa di muro: larga come un muro, a doppia faccia o piena (non una linea sola)
+    smin = max(4, 0.06 * ppm)
+    ok = (hs <= smax) & (hd <= smax) & (hs >= smin) & (hd >= smin)
+    gruppi = {}
+    for v, u0, u1 in zip(rv[ok], ru0[ok], ru1[ok]):
+        k = (int(base[v, u0 - 1]), int(u0) // 4, int(base[v, u1]), int(u1) // 4)
+        g = gruppi.setdefault(k, [v, v, u0, u1])
+        g[0], g[1], g[2], g[3] = min(g[0], v), max(g[1], v), min(g[2], u0), max(g[3], u1)
+    return [(g[2] - 1, g[0], g[3], g[1]) for g in gruppi.values() if g[1] - g[0] + 1 >= smin * 0.7]
+
+
+def _in_cerchio(ink, x0, y0, x1, y1, dpi=200):
+    """Vero se nel riquadro c'è un cerchio disegnato (rosa dei venti), anche spezzato."""
+    mm = dpi / 25.4
+    r = int(max(6 * mm, x1 - x0, y1 - y0))      # gli spicchi possono stare da una parte sola
+    H, W = ink.shape
+    a, b, c, d = max(0, x0 - r), max(0, y0 - r), min(W, x1 + r), min(H, y1 + r)
+    z = ink[b:d, a:c]
+    cerchi = cv2.HoughCircles(cv2.GaussianBlur(z * 255, (3, 3), 0), cv2.HOUGH_GRADIENT, 1.5, 4 * mm,
+                              param1=100, param2=22, minRadius=int(3.5 * mm), maxRadius=int(23 * mm))
+    if cerchi is None:
+        return False
+    vicino = cv2.dilate(z, np.ones((5, 5), np.uint8))
+    t = np.linspace(0, 2 * np.pi, 180, endpoint=False)
+
+    def coperto(cx, cy, r):
+        u, v = np.round(cx + r * np.cos(t)).astype(int), np.round(cy + r * np.sin(t)).astype(int)
+        ok = (u >= 0) & (v >= 0) & (u < z.shape[1]) & (v < z.shape[0])
+        return vicino[v[ok], u[ok]].sum() / len(t)
+
+    for cx, cy, rr in cerchi[0][:30]:
+        # il centro trovato può essere sbagliato di qualche pixel
+        c, cx, cy, rr = max((coperto(cx + i, cy + j, rr + k), cx + i, cy + j, rr + k)
+                            for i in (-3, 0, 3) for j in (-3, 0, 3) for k in (-3, 0, 3))
+        # una linea sola: in un tratteggio fitto anche i cerchi vicini sarebbero coperti
+        if c >= 0.8 and max(coperto(cx, cy, rr - 9), coperto(cx, cy, rr + 9)) <= 0.45:
+            return True
+    return False
+
+
+def _togli_simboli(vani, ink, lab, esterno, ppm, dpi=200):
+    """Gruppi isolati di spicchi dentro un cerchio: la freccia del Nord, non stanze."""
+    mm = dpi / 25.4
+    if not vani:
+        return vani, 0
+    m = np.zeros(ink.shape, np.uint8)
+    for v in vani:
+        h, w = v.maschera.shape
+        m[v.y:v.y + h, v.x:v.x + w] |= v.maschera
+    m = cv2.dilate(m, np.ones((2 * int(1.5 * mm) + 1,) * 2, np.uint8))
+    n, l, st, _ = cv2.connectedComponentsWithStats(m, connectivity=8)
+    via = {i for i in range(1, n) if max(st[i, 2], st[i, 3]) <= 50 * mm and min(st[i, 2], st[i, 3]) >= 5 * mm
+           and _in_cerchio(ink, st[i, 0], st[i, 1], st[i, 0] + st[i, 2], st[i, 1] + st[i, 3])}
+    if not via:
+        return vani, 0
+    tenuti = []
+    for v in vani:
+        yy, xx = np.nonzero(v.maschera)
+        if int(l[v.y + yy[0], v.x + xx[0]]) not in via:
+            tenuti.append(v)
+    return tenuti, len(vani) - len(tenuti)
+
+
 def trova_vani(img, ppm, limiti=(), porte=True, scritte=()):
     """img: scansione in grigi; ppm: pixel per metro; limiti: linee tracciate dall'utente
     (liste di punti in pixel) che fanno da muro. Restituisce (vani, info)."""
     H, W = img.shape
-    simboli = simboli_circolari((img < 128).astype(np.uint8))
+    simboli = simboli_circolari(inchiostro(img))
     muri = muri_e_confini(img, ppm, limiti, porte, scritte)
     libero = (1 - muri).astype(np.uint8)
     n, lab, st, _ = cv2.connectedComponentsWithStats(libero, connectivity=4)
-    sottile = K.spessore_sottile((img < 128).astype(np.uint8))
+    sottile = K.spessore_sottile(inchiostro(img))
     lab = unisci_occhielli(lab, st, sottile)
     m2 = st[:, 4] / ppm ** 2
-    bordo = (st[:, 0] == 0) | (st[:, 1] == 0) | (st[:, 0] + st[:, 2] >= W) | (st[:, 1] + st[:, 3] >= H)
-    bordo[0] = True     # etichetta 0 = muri
+    bordo = _sul_bordo(st, H, W)
 
-    # ---- esterno: tocca almeno 3 lati del riquadro del disegno
-    ys, xs = np.nonzero(muri)
     info = {'esterno': None, 'intestazione': 0}
-    esterno = -1
-    if len(xs):
-        bx0, bx1, by0, by1 = xs.min(), xs.max(), ys.min(), ys.max()
-        tol_x, tol_y = 0.03 * (bx1 - bx0), 0.03 * (by1 - by0)
-        candidati = []
-        for i in range(1, n):
-            if bordo[i]:
-                continue
-            x, y, w, h, a = st[i]
-            lati = int(x - bx0 <= tol_x) + int(bx1 - (x + w) <= tol_x) + int(y - by0 <= tol_y) + int(by1 - (y + h) <= tol_y)
-            if lati >= 3 and w > 0.4 * (bx1 - bx0) and h > 0.4 * (by1 - by0):
-                # l'esterno contiene l'edificio; una stanza sola (un box, una cantina) no
-                dentro = (st[:, 0] > x) & (st[:, 1] > y) & (st[:, 0] + st[:, 2] < x + w) & (st[:, 1] + st[:, 3] < y + h)
-                dentro[0] = False
-                if st[dentro, 4].sum() >= 0.03 * a or a > 0.35 * W * H:
-                    candidati.append((a, i))
-        if candidati:
-            esterno = max(candidati)[1]
-            x, y, w, h, _ = st[esterno]
-            info['esterno'] = (int(x), int(y), int(x + w), int(y + h))
+    esterno = _esterno(muri, st, bordo, H, W)
+    if esterno >= 0:
+        x, y, w, h, _ = st[esterno]
+        info['esterno'] = (int(x), int(y), int(x + w), int(y + h))
 
     def fuori_disegno(i):
         if esterno < 0:
@@ -375,7 +666,11 @@ def trova_vani(img, ppm, limiti=(), porte=True, scritte=()):
                 if fusa:
                     continue
             tenuti.append(v)
-        vani = tenuti
+        vani = _riquadri_scala(tenuti, scale, ppm, sottile)
+
+    vani, tolti = _togli_simboli(vani, inchiostro(img), lab, esterno, ppm)
+    if tolti:
+        info['simboli'] = info.get('simboli', 0) + tolti
 
     # ---- cortili: confinano con l'esterno attraverso una sola linea sottile
     if esterno >= 0:
@@ -399,6 +694,39 @@ def trova_vani(img, ppm, limiti=(), porte=True, scritte=()):
     info['ppm'] = ppm
     info['sottile'] = sottile
     return vani, info
+
+
+def _riquadri_scala(vani, scale, ppm, sottile):
+    """Il riquadro che la freccia di salita disegna sul pianerottolo non è un vano: fa parte
+    del pianerottolo che gli sta attorno."""
+    tenuti = list(vani)
+    r = sottile + 1
+    for v in vani:
+        if v.tipo not in ('vano', 'piccolo') or v.pixel >= GRADINO_MAX_M2 * ppm ** 2:
+            continue
+        if not any(_dentro(v, s, r) > 0 for s in scale):
+            continue
+        h, w = v.maschera.shape
+        m = np.pad(v.maschera, r)
+        k = np.ones((2 * r + 1,) * 2, np.uint8)
+        anello = cv2.dilate(m, k) & (1 - m)
+        for a in tenuti:
+            if a is v or a.tipo != 'vano':
+                continue
+            z = np.zeros_like(m)
+            ah, aw = a.maschera.shape
+            x0, y0 = max(v.x - r, a.x), max(v.y - r, a.y)
+            x1, y1 = min(v.x + w + r, a.x + aw), min(v.y + h + r, a.y + ah)
+            if x0 >= x1 or y0 >= y1:
+                continue
+            z[y0 - v.y + r:y1 - v.y + r, x0 - v.x + r:x1 - v.x + r] = a.maschera[y0 - a.y:y1 - a.y, x0 - a.x:x1 - a.x]
+            # lati del riquadro che vedono il pianerottolo oltre la linea
+            bordo = m & (1 - cv2.erode(m, np.ones((3, 3), np.uint8)))
+            if (cv2.dilate(z & anello, k) & bordo).sum() >= 0.5 * bordo.sum():
+                _fondi(a, v, r + 2)
+                tenuti.remove(v)
+                break
+    return tenuti
 
 
 def _frazione_attorno(m, x, y, lab, etichetta, r=ANELLO_CORTILE_PX + 2):

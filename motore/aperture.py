@@ -32,6 +32,7 @@ AREA_MIN_M2 = 0.6         # sotto questa superficie (stimata) un picco non fa st
 
 APERTURA_TOLLERANZA = 1.12   # la chiusura dritta può essere un poco più lunga del varco misurato
 SPESSORE_MURO_MAX_M = 0.8    # oltre, non è lo spessore di un muro ma un passaggio
+SCRITTA_MAX_PX = 40          # altezza massima di una scritta (5 mm a 200 dpi)
 TACCA_MAX_M = 0.7            # linee sottili più corte dentro una stanza: tacche, frecce, croci
 
 
@@ -76,32 +77,85 @@ def togli_tacche(muri, ppm, direzioni=()):
     # il muro vero (due spazi diversi ai lati) non si tocca, neanche le sue facce
     confine = ((muri > 0) & (alto != basso)).astype(np.uint8)
     sottili &= 1 - cv2.dilate(confine, np.ones((3, 3), np.uint8))
-    m, S, st, _ = cv2.connectedComponentsWithStats(sottili, connectivity=8)
-    if m < 2:
+    if not sottili.any():
         return muri
     # direzioni dei muri veri: una freccia lunga non deve sembrare un muro
-    direzioni = K.direzioni_principali([(1 - (muri & (1 - sottili))).astype(np.uint8)], ppm) or direzioni
+    certi = (muri & (1 - sottili)).astype(np.uint8)
+    if certi.sum() > 0.3 * muri.sum():
+        direzioni = K.direzioni_principali([1 - certi], ppm) or direzioni
+    # i tratti lunghi e paralleli all'edificio sono muri: non si tolgono mai, anche se intorno
+    # c'è un solo spazio perché le porte sono tutte aperte
+    m, S, st, _ = cv2.connectedComponentsWithStats(sottili, connectivity=8)
+    lunghi = _tratti_paralleli(muri, TACCA_MAX_M * ppm, direzioni) & sottili
     lung = np.hypot(st[:, 2], st[:, 3])
-    via = lung <= TACCA_MAX_M * ppm
+    con_muri = np.zeros(m, bool)
+    con_muri[np.unique(S[lunghi > 0])] = True
+    # una scritta con le lettere attaccate può avere qualche tratto lungo, ma è bassa, isolata e
+    # non è fatta soprattutto di quelli
+    quota = np.bincount(S[lunghi > 0], minlength=m) / np.maximum(1, st[:, 4])
+    for c in np.nonzero(con_muri & (quota < 0.5) & (lung <= 3 * TACCA_MAX_M * ppm))[0]:
+        sel, attorno, (c0, c1, a0, a1) = _intorno(S, st, c)
+        ys, xs = np.nonzero(sel)
+        (_, _), (p, q), _ = cv2.minAreaRect(np.column_stack([xs, ys]).astype(np.float32))
+        if b < min(p, q) <= SCRITTA_MAX_PX and not (muri[c0:c1, a0:a1] & attorno).any():
+            con_muri[c] = False
+    via = (lung <= TACCA_MAX_M * ppm) & ~con_muri
     for c in np.nonzero(via)[0]:
         if c and lung[c] >= 0.12 * ppm + b and _stipite(muri, S, st, c, ppm, direzioni):
             via[c] = False
-    for c in np.nonzero(~via)[0]:
+    for c in np.nonzero(~via & ~con_muri & (lung <= 3 * TACCA_MAX_M * ppm))[0]:
         if c == 0:
             continue
-        x, y, w, h, _ = st[c]
-        ys, xs = np.nonzero(S[y:y + h, x:x + w] == c)
-        a0, a1, c0, c1 = max(0, x - 1), x + w + 1, max(0, y - 1), y + h + 1
-        sel = (S[c0:c1, a0:a1] == c).astype(np.uint8)
-        attorno = cv2.dilate(sel, np.ones((3, 3), np.uint8)) & (1 - sel)
-        staccata = not (muri[c0:c1, a0:a1] & attorno).any()
-        if direzioni:
-            (_, _), (p, q), _ = cv2.minAreaRect(np.column_stack([xs, ys]).astype(np.float32))
-            t = 0.5 * np.arctan2(2 * np.cov(xs, ys)[0, 1], np.var(xs) - np.var(ys))
-            storta = min(abs((t - d + np.pi / 2) % np.pi - np.pi / 2) for d in direzioni) > np.radians(4)
-            via[c] = storta or (staccata and min(p, q) > 2 * b)    # linea di richiamo, simbolo
+        sel, attorno, (c0, c1, a0, a1) = _intorno(S, st, c)
+        ys, xs = np.nonzero(sel)
+        (_, _), (p, q), _ = cv2.minAreaRect(np.column_stack([xs, ys]).astype(np.float32))
+        via[c] = not (muri[c0:c1, a0:a1] & attorno).any() and min(p, q) > 2 * b     # simbolo isolato
     via[0] = False
-    return (muri & ~via[S]).astype(np.uint8)
+    out = (muri & ~via[S]).astype(np.uint8)
+    # linee di richiamo: dritte, storte rispetto all'edificio e con un capo libero
+    resto = (sottili & out & (1 - cv2.dilate(lunghi, np.ones((3, 3), np.uint8)))).astype(np.uint8)
+    m, S, st, _ = cv2.connectedComponentsWithStats(resto, connectivity=8)
+    lung = np.hypot(st[:, 2], st[:, 3])
+    togli = np.zeros(m, bool)
+    for c in np.nonzero(lung > 0.3 * ppm + b)[0]:
+        if c == 0 or not direzioni:
+            continue
+        sel, attorno, (c0, c1, a0, a1) = _intorno(S, st, c)
+        ys, xs = np.nonzero(sel)
+        (_, _), (p, q), _ = cv2.minAreaRect(np.column_stack([xs, ys]).astype(np.float32))
+        if min(p, q) > max(2 * b, 0.3 * max(p, q)):
+            continue
+        t = 0.5 * np.arctan2(2 * np.cov(xs, ys)[0, 1], np.var(xs) - np.var(ys))
+        if min(abs((t - d + np.pi / 2) % np.pi - np.pi / 2) for d in direzioni) <= np.radians(4):
+            continue
+        contatti = cv2.connectedComponents(out[c0:c1, a0:a1] & attorno, connectivity=8)[0] - 1
+        togli[c] = contatti <= 1
+    return (out & ~togli[S]).astype(np.uint8)
+
+
+def _intorno(S, st, c):
+    """Maschera della componente c, il suo contorno esterno e il riquadro (righe, colonne)."""
+    x, y, w, h, _ = st[c]
+    a0, a1, c0, c1 = max(0, x - 2), x + w + 2, max(0, y - 2), y + h + 2
+    sel = (S[c0:c1, a0:a1] == c).astype(np.uint8)
+    return sel, cv2.dilate(sel, np.ones((5, 5), np.uint8)) & (1 - sel), (c0, c1, a0, a1)
+
+
+def _tratti_paralleli(muri, lunghezza, direzioni):
+    """Pixel dei tratti dritti lunghi almeno `lunghezza` pixel nelle direzioni dell'edificio."""
+    l = int(lunghezza) | 1
+    q = np.pad(muri, l)
+    # le linee inclinate sulla griglia sono a gradini di un pixel
+    grasso = cv2.dilate(q, np.ones((2, 2), np.uint8))
+    out = np.zeros_like(q)
+    for a in direzioni:
+        dritta = min(abs(np.sin(a)), abs(np.cos(a))) < 0.01
+        k = np.zeros((l, l), np.uint8)
+        r = (l - 1) / 2
+        dx, dy = np.cos(a) * r, np.sin(a) * r
+        cv2.line(k, (int(round(r - dx)), int(round(r - dy))), (int(round(r + dx)), int(round(r + dy))), 1, 1)
+        out |= cv2.morphologyEx(q if dritta else grasso, cv2.MORPH_OPEN, k)
+    return (out & q)[l:-l, l:-l]
 
 
 def _stipite(muri, S, st, c, ppm, direzioni):
