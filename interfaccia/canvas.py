@@ -248,7 +248,7 @@ class Vista(QGraphicsView):
                 lw, lh, tw, sel = d
                 q.setVisible(sel or (lw * s >= tw * 0.8 and lh * s >= 12))
 
-    def disegna_scala(self, scala, modificabile=True):
+    def disegna_scala(self, scala, modificabile=True, riduzione=1.0):
         for it in self.item_scala:
             self.scena.removeItem(it)
         self.item_scala = []
@@ -263,7 +263,7 @@ class Vista(QGraphicsView):
         linea.setAcceptedMouseButtons(Qt.NoButton)
         self.scena.addItem(linea)
         self.item_scala.append(linea)
-        testo = QGraphicsSimpleTextItem(f'{scala.metri:g} m  (1:{round(scala.rapporto)})')
+        testo = QGraphicsSimpleTextItem(f'{scala.metri:g} m  (1:{round(scala.rapporto / riduzione)})')
         f = QFont('Segoe UI', 9)
         f.setBold(True)
         testo.setFont(f)

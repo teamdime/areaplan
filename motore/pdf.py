@@ -256,6 +256,43 @@ def scala_comune(rapporto: float, tolleranza=0.02):
     return None
 
 
+_RE_ACQUISIZIONE = re.compile(r'acquisizione\s*:\s*(A\d)', re.I)
+_RE_STAMPA = re.compile(r'stampa\s+richiesto\s*:\s*(A\d)', re.I)
+
+
+def riduzione_foglio(path, i) -> float:
+    """Di quanto il catasto ha rimpicciolito il foglio per stamparlo: 1.5 per un A3 stampato in
+    A4, 1 se non è ridotto. Le superfici non cambiano (la quota «10 metri» è ridotta anche lei):
+    serve per riconoscere la scala scritta sul disegno e le misure sulla carta."""
+    with PDFIUM_LOCK:
+        doc = apri(path)
+        try:
+            pg = doc[i]
+            tp = pg.get_textpage()
+            try:
+                testo = tp.get_text_range()
+            finally:
+                tp.close()
+            a, b = _RE_ACQUISIZIONE.search(testo), _RE_STAMPA.search(testo)
+            if not (a and b) or a.group(1).upper() == b.group(1).upper():
+                return 1.0
+            # la scansione è a 200 dpi: stampata più piccola risulta più fitta
+            fitta = 0.0
+            for o in pg.get_objects(max_depth=3):
+                if o.type == pdfium_raw.FPDF_PAGEOBJ_IMAGE:
+                    l, bs, r, t = o.get_bounds() if hasattr(o, 'get_bounds') else o.get_pos()
+                    px = o.get_px_size() if hasattr(o, 'get_px_size') else o.get_size()
+                    lungo = max(r - l, t - bs)
+                    if lungo > 200:
+                        fitta = max(fitta, max(px) / lungo * 72)
+        except Exception:
+            return 1.0
+        finally:
+            doc.close()
+    k = fitta / DPI
+    return round(k, 3) if 1.1 <= k <= 3.2 else 1.0
+
+
 _RE_METRI = re.compile(r'(\d+(?:[.,]\d+)?)\s*metri', re.I)
 
 

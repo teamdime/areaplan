@@ -175,6 +175,7 @@ class Planimetria:
     limiti: list = field(default_factory=list)      # linee di confine tracciate a mano
     scritte: list = field(default_factory=list)     # riquadri delle parole (coordinate, mai il testo)
     tolte: list = field(default_factory=list)       # contorni delle stanze proposte tolte dal disegno
+    riduzione: float = 1.0      # il foglio è stato stampato rimpicciolito (1.5 = A3 in A4)
     motore: int = 0             # versione del motore che ha trovato le proposte
     storia: list = field(default_factory=list, repr=False)     # annulla
     futuro: list = field(default_factory=list, repr=False)     # ripeti
@@ -197,6 +198,12 @@ class Planimetria:
     def pt_per_m(self):
         return self.scala.pt_per_m if self.scala and self.scala.valida() else 0.0
 
+    @property
+    def scala_disegno(self):
+        """Denominatore della scala scritta sulla planimetria (200 per 1:200), anche quando il
+        foglio è stato stampato rimpicciolito."""
+        return self.scala.rapporto / self.riduzione if self.pt_per_m else 0.0
+
     def descrizione_stato(self):
         if not self.stato:
             return 'Da elaborare'
@@ -211,8 +218,8 @@ class Planimetria:
                 self.motivi.append('Scala mancante: impostala con due clic')
             return
         self.motivi = [m for m in self.motivi if not _motivo_di_scala(m)]
-        if scala_comune(self.scala.rapporto) is None:
-            self.motivi.append('Scala insolita (1:%d): controlla i due punti' % round(self.scala.rapporto))
+        if scala_comune(self.scala_disegno) is None:
+            self.motivi.append('Scala insolita (1:%d): controlla i due punti' % round(self.scala_disegno))
 
     def ricalcola_stato(self):
         """Dopo una modifica della scala: motivi e stato (Pronta / Da controllare)."""
@@ -300,7 +307,8 @@ class Planimetria:
                 'hash': self.hash, 'etichette': [e.to_dict() for e in self.etichette],
                 'limiti': [[[round(x, 3), round(y, 3)] for x, y in l] for l in self.limiti],
                 'scritte': [list(q) for q in self.scritte],
-                'tolte': [[[round(x, 3), round(y, 3)] for x, y in a] for a in self.tolte], 'motore': self.motore}
+                'tolte': [[[round(x, 3), round(y, 3)] for x, y in a] for a in self.tolte], 'riduzione': self.riduzione,
+                'motore': self.motore}
 
     @classmethod
     def from_dict(cls, d):
@@ -312,7 +320,7 @@ class Planimetria:
                    [O.Etichetta.from_dict(e) for e in d.get('etichette', [])],
                    [[tuple(p) for p in l] for l in d.get('limiti', [])],
                    [tuple(q) for q in d.get('scritte', [])],
-                   [[tuple(p) for p in a] for a in d.get('tolte', [])], int(d.get('motore', 0)))
+                   [[tuple(p) for p in a] for a in d.get('tolte', [])], float(d.get('riduzione', 1.0)), int(d.get('motore', 0)))
 
 
 def _motivo_di_scala(m):
@@ -586,6 +594,7 @@ class Progetto:
         pl.etichette = list(getattr(r, 'etichette', []) or [])
         pl.scritte = list(getattr(r, 'scritte', []) or [])
         pl.motore = VERSIONE_MOTORE
+        pl.riduzione = getattr(r, 'riduzione', 1.0)
         pl.larghezza, pl.altezza = r.larghezza, r.altezza
         pl.impronta = getattr(r, 'impronta', '') or pl.impronta
         pl.hash = getattr(r, 'hash', '') or pl.hash

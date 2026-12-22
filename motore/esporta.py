@@ -82,7 +82,7 @@ def righe(planimetrie, impostazioni):
             c = impostazioni.colore(z.colore)
             out.append(Riga(pl.file, pl.pagina, n, z.colore, c.nome if c else 'Colore tolto',
                             (c.hex if c else '#808080').upper(), z.area_m2(ppm) if ppm else 0.0,
-                            f'1:{round(pl.scala.rapporto)}' if ppm else 'mancante', pl.stato, z.id,
+                            f'1:{round(pl.scala_disegno)}' if ppm else 'mancante', pl.stato, z.id,
                             getattr(z, 'nome', '')))
     return out
 
@@ -367,7 +367,7 @@ def righe_riepilogo(planimetrie, impostazioni):
         if not sel:
             continue
         intest = pl.file + (f' – pagina {pl.pagina + 1}' if pl.pagine_totali > 1 else '')
-        scala = f'scala 1:{round(pl.scala.rapporto)}' if pl.pt_per_m else 'scala mancante'
+        scala = f'scala 1:{round(pl.scala_disegno)}' if pl.pt_per_m else 'scala mancante'
         tab.append((None, f'{intest}  ({scala}, {pl.stato.lower()})', None, True))
         for cid, nome, hx in ordine_colori(impostazioni, sel):
             tab.append((hx, nome, sum(r.area for r in sel if r.colore_id == cid), False))

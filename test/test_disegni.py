@@ -214,3 +214,71 @@ def test_pezzo_di_muro_non_sembra_testo():
     muro = np.zeros((24, 120), np.uint8)
     cv2.rectangle(muro, (3, 3), (116, 20), 1, 2)
     assert not V._sembra_testo(muro)
+
+
+def tratteggia(f, x0, y0, x1, y1, passo, interrotto=False):
+    """Rettangolo riempito di righe a 45 gradi."""
+    f.rett(x0, y0, x1, y1)
+    for c in np.arange(x0 - (y1 - y0) + passo, x1, passo):
+        a, b = max(x0, c), min(x1, c + y1 - y0)
+        f.linea(a, y0 + a - c, b, y0 + b - c)
+    if interrotto:                          # il contorno manca per un pixel
+        f.img[int(y0 * PPM) + 40, int(x0 * PPM) - 2:int(x0 * PPM) + 3] = 255
+
+
+@pytest.mark.parametrize('passo', [0.35, 0.6])
+@pytest.mark.parametrize('interrotto', [False, True])
+def test_area_tratteggiata_e_una_sola(passo, interrotto):
+    """Un edificio riempito di righe è un'area sola, distinta dal terreno intorno."""
+    f = Foglio()
+    f.rett(1, 1, 39, 29), f.rett(4, 4, 34, 24)
+    tratteggia(f, 10, 8, 20, 16, passo, interrotto)
+    vani = f.vani()
+    for x, y in ((11, 9), (15.1, 12.2), (19.3, 15.4)):
+        v = in_punto(vani, x, y)
+        assert len(v) == 1 and m2(v[0]) == pytest.approx(80, rel=0.04)
+    terreno = in_punto(vani, 30, 20)
+    assert len(terreno) == 1 and m2(terreno[0]) == pytest.approx(600 - 80, rel=0.04)
+
+
+def test_box_affiancati_non_sono_un_tratteggio():
+    f = Foglio()
+    for k in range(8):
+        f.rett(5 + 3 * k, 5, 8 + 3 * k, 10.5)
+    vani = f.vani()
+    assert len({id(in_punto(vani, 6.5 + 3 * k, 8)[0]) for k in range(8)}) == 8
+
+
+def test_muro_sottile_a_due_linee_vicine_non_e_un_cortile():
+    """Un locale isolato con il muro di due linee a due pixel è una stanza, un recinto a una
+    linea sola no."""
+    f = Foglio(spessore=1)
+    f.rett(1, 1, 39, 29)
+    f.rett(10, 10, 14, 13), f.rett(9.94, 9.94, 14.06, 13.06)
+    f.rett(20, 10, 26, 18)
+    vani = f.vani()
+    assert in_punto(vani, 12, 11.5)[0].tipo == 'vano'
+    assert in_punto(vani, 23, 14)[0].tipo == 'cortile'
+
+
+def test_esterno_diviso_dalle_strade_non_viene_proposto():
+    f = Foglio()
+    stanze = casa(f)
+    f.rett(1, 1, 39, 29)
+    f.linea(1, 20, 39, 24), f.linea(30, 1, 28, 22.8)
+    vani = controlla(f, stanze)
+    assert not in_punto(vani, 5, 5) and not in_punto(vani, 20, 27) and not in_punto(vani, 35, 10)
+
+
+def test_rosa_dei_venti_piccola_e_attaccata_a_una_linea():
+    """Foglio ridotto da A3 ad A4: il cerchio è più piccolo; non deve reggere aree inventate."""
+    f = Foglio()
+    stanze = casa(f)
+    c = (int(30 * PPM), int(8 * PPM))
+    cv2.circle(f.img, c, 33, 0, 1)
+    for a in range(0, 360, 10):
+        v = np.array([np.cos(np.radians(a)), np.sin(np.radians(a))])
+        cv2.line(f.img, *(tuple(int(q) for q in np.round(c + v * k)) for k in (28, 33)), 0, 1)
+    vani = V.trova_vani(f.img, PPM, dpi=200 / 1.5)[0]
+    assert not in_punto(vani, 30, 8)
+    assert len(vani) == len(stanze)

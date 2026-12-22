@@ -119,8 +119,12 @@ def disegno(porte_aperte=False, nord=False, etichette=False):
     return img
 
 
-def scrivi_pdf(percorso, con_scala=True, pagine=1, **opzioni):
+def scrivi_pdf(percorso, con_scala=True, pagine=1, riduzione=1.0, **opzioni):
+    """riduzione: come quando il catasto stampa in A4 un foglio A3 (1.5): scansione più fitta e
+    i due formati scritti in fondo."""
     img = disegno(**opzioni)
+    if riduzione != 1:
+        img = cv2.resize(img, None, fx=riduzione, fy=riduzione, interpolation=cv2.INTER_NEAREST)
     pdf = pikepdf.new()
     bits = np.packbits(img > 127, axis=1)
     for _ in range(pagine):
@@ -143,6 +147,9 @@ def scrivi_pdf(percorso, con_scala=True, pagine=1, **opzioni):
             ym = (ya + yb) / 2
             cs += f'BT /F1 7 Tf 0 -1 1 0 {x + 4} {H_PT - ym + 15} Tm (10 metri) Tj ET\n'
         cs += f'BT /F1 6 Tf 20 20 Td (Planimetria di prova AreaPlan) Tj ET\n'
+        if riduzione != 1:
+            cs += ('BT /F1 6 Tf 20 12 Td (Formato di acquisizione: A3\\(297x420\\) - '
+                   'Formato stampa richiesto: A4\\(210x297\\)) Tj ET\n')
         font = pikepdf.Dictionary(Type=pikepdf.Name.Font, Subtype=pikepdf.Name.Type1,
                                   BaseFont=pikepdf.Name.Helvetica)
         page = pikepdf.Dictionary(

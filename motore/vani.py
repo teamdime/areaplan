@@ -9,6 +9,7 @@ Intestazione (cartiglio) ed esterno del disegno vengono scartati.
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -31,6 +32,7 @@ CHIUSURA_SCALA_PX = 5  # chiusura per assorbire le linee dei gradini (1-3 px su 
 RIEMPI_PILASTRI_M2 = 3.0
 ANELLO_CORTILE_PX = 4  # oltre una linea sottile si trova direttamente l'esterno
 SOGLIA_CORTILE = 0.25
+CORNICE_ESTERNO = 0.10  # uno spazio lungo la cornice per più di questa parte del suo perimetro è l'esterno
 
 
 @dataclass(eq=False)
@@ -205,22 +207,26 @@ def _riempi_buchi_piccoli(m, max_px):
     return m[1:-1, 1:-1]
 
 
-def muri_e_confini(img, ppm, limiti=(), porte=True, scritte=()):
+def muri_e_confini(img, ppm, limiti=(), porte=True, scritte=(), dpi=200):
     """Maschera dei muri usata per trovare i vani: inchiostro senza testo, più le linee
     tracciate dall'utente (limiti, in pixel) e le chiusure dei varchi delle porte.
-    scritte: riquadri (x0, y0, x1, y1, in pixel) delle parole lette con l'OCR."""
+    scritte: riquadri (x0, y0, x1, y1, in pixel) delle parole lette con l'OCR.
+    dpi: pixel per pollice del foglio originale (meno di 200 se è stato stampato ridotto)."""
     ink = inchiostro(img)
-    ink |= unisci_tratteggi(ink, ppm)
-    dritti = su_riga_dritta(ink)
+    for x0, y0, x1, y1 in simboli_circolari(ink, dpi):      # la rosa dei venti non è un muro
+        ink[y0:y1, x0:x1] = 0
+    ink |= unisci_tratteggi(ink, ppm, dpi)
+    dritti = su_riga_dritta(ink, dpi)
     muri, _ = separa_testo(ink, dritti)
-    muri = togli_blocchi_di_testo(togli_scritte(muri, scritte), dritti=dritti)
+    muri = togli_blocchi_di_testo(togli_scritte(muri, scritte, dpi=dpi), dpi, dritti=dritti)
     for linea in limiti:
         pts = np.round(np.asarray(linea, np.float64)).astype(np.int32)
         if len(pts) >= 2:
             cv2.polylines(muri, [pts], False, 1, 2, lineType=cv2.LINE_8)
+    muri = togli_retini(muri, ppm, K.spessore_sottile(ink), dpi)
     direzioni = K.direzioni_principali([(1 - muri).astype(np.uint8)], ppm)
     muri = salda(muri, ppm, direzioni)
-    if porte:
+    if porte and ppm >= PORTE_MIN_PPM:
         muri = chiudi_portoni(A.chiudi_porte(muri, ppm, direzioni), ppm, direzioni)
     return muri
 
@@ -390,6 +396,8 @@ def simboli_circolari(ink, dpi=200):
     """Riquadri (x0, y0, x1, y1) dei simboli rotondi, come la rosa dei venti (Nord): un
     cerchio di 8-45 mm sulla carta. I vani che stanno dentro non sono stanze."""
     mm = dpi / 25.4
+    # nelle scansioni in grigio il cerchio può avere piccole interruzioni
+    ink = cv2.morphologyEx(np.pad(ink, 2), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))[2:-2, 2:-2]
     n, l, st, _ = cv2.connectedComponentsWithStats(ink, connectivity=8)
     out = []
     for i in range(1, n):
@@ -470,6 +478,7 @@ def _sul_bordo(st, H, W):
     return b
 
 
+PORTE_MIN_PPM = 10            # sotto (1:1000 e oltre) una porta è grande pochi pixel: non è disegnata
 PORTONE_MAX_M = 3.6           # varco verso l'esterno: portoni, garage, vetrine
 
 
@@ -622,15 +631,156 @@ def _togli_simboli(vani, ink, lab, esterno, ppm, dpi=200):
     return tenuti, len(vani) - len(tenuti)
 
 
-def trova_vani(img, ppm, limiti=(), porte=True, scritte=()):
+def _angolo(a, b):
+    """Differenza fra due direzioni (gradi, 0..90)."""
+    d = abs(a - b) % 180
+    return min(d, 180 - d)
+
+
+RETINO_PASSO_MM = 3.5         # distanza massima, sulla carta, fra le righe di un tratteggio
+RETINO_MIN_STRISCE = 5
+PEDATA_MAX_M = 0.5            # un gradino non è più profondo: righe più distanti sono un tratteggio
+
+
+def aree_tratteggiate(lab, st, esclusi, ppm, sottile, dpi=200):
+    """Le aree riempite di righe parallele (edifici tratteggiati) sono divise in tante strisce:
+    strette, lunghe, parallele, larghe uguali e una accanto all'altra. Si riuniscono in un'area
+    sola. Restituisce [(maschera, x, y, etichette comprese)]."""
+    passo = RETINO_PASSO_MM * dpi / 25.4
+    strisce, strette = {}, {}
+    for i in range(1, len(st)):
+        x, y, w, h, a = st[i]
+        if esclusi[i] or a < 4:
+            continue
+        m = (lab[y:y + h, x:x + w] == i).astype(np.uint8)
+        spessore = _larghezza_px(m)
+        if spessore > passo:
+            continue
+        strette[i] = spessore
+        if a < 25 or max(w, h) < 3 * spessore * 0.7:
+            continue
+        (_, (rw, rh), ang) = cv2.minAreaRect(np.argwhere(m)[:, ::-1].astype(np.float32))
+        lungo, corto = max(rw, rh) + 1, min(rw, rh) + 1
+        if lungo >= 2.5 * corto and corto <= 1.6 * passo and a >= 0.5 * lungo * corto:
+            strisce[i] = (ang if rw >= rh else ang + 90, spessore, lungo)
+    if len(strisce) < RETINO_MIN_STRISCE:
+        return []
+    # strisce che si toccano attraverso una sola riga: conta quanti pixel si affacciano
+    vicine = np.where(np.isin(lab, list(strette)), lab, 0)
+    contatti = {}
+    # una riga a 45° presa in orizzontale è più larga del suo spessore
+    for d in range(2, math.ceil(sottile * math.sqrt(2)) + 2):
+        for a, b in ((vicine[:, :-d], vicine[:, d:]), (vicine[:-d], vicine[d:])):
+            k = (a > 0) & (b > 0) & (a != b)
+            if k.any():
+                coppie, volte = np.unique(np.sort(np.stack([a[k], b[k]], 1), 1), axis=0, return_counts=True)
+                for (p, q), c in zip(coppie, volte):
+                    contatti[(int(p), int(q))] = max(contatti.get((int(p), int(q)), 0), int(c))
+    padre = {i: i for i in strisce}
+
+    def radice(i):
+        while padre[i] != i:
+            padre[i] = padre[padre[i]]
+            i = padre[i]
+        return i
+
+    irregolari = {}         # strisce strette ma interrotte da scritte o macchie: contatti con le altre
+    for (p, q), c in contatti.items():
+        if p not in strisce or q not in strisce:
+            for i, j in ((p, q), (q, p)):
+                if i not in strisce and j in strisce:
+                    irregolari.setdefault(i, []).append((j, c))
+            continue
+        (a1, s1, l1), (a2, s2, l2) = strisce[p], strisce[q]
+        if _angolo(a1, a2) <= 6 and abs(s1 - s2) <= max(2.0, 0.35 * max(s1, s2)) and c >= 0.3 * min(l1, l2):
+            padre[radice(p)] = radice(q)
+    for i, vicini in irregolari.items():
+        # affacciata per tutta la lunghezza su strisce da tutte e due le parti
+        lato = max(st[i, 2], st[i, 3])
+        largo = 1.6 * np.median([strisce[j][1] for j, _ in vicini])
+        if len(vicini) >= 2 and strette[i] <= largo and sum(c for _, c in vicini) >= 1.2 * lato:
+            padre[i] = i
+            for j, c in vicini:
+                if c >= 0.25 * lato:
+                    padre[radice(i)] = radice(j)
+    gruppi = {}
+    for i in padre:
+        gruppi.setdefault(radice(i), []).append(i)
+    out = []
+    r = sottile + 2
+    ker = np.ones((r, r), np.uint8)
+    for ids in gruppi.values():
+        # i gradini di una scala interna sono più corti: quelli li riconosce la ricerca delle scale
+        buone = [strisce[i] for i in ids if i in strisce]
+        if len(buone) < RETINO_MIN_STRISCE:
+            continue
+        if (np.median([b[2] for b in buone]) <= GRADINO_MAX_M * ppm
+                and np.median([b[1] for b in buone]) <= PEDATA_MAX_M * ppm):
+            continue
+        s = st[ids]
+        x0, y0 = max(0, s[:, 0].min() - 3 * r), max(0, s[:, 1].min() - 3 * r)
+        x1, y1 = (s[:, 0] + s[:, 2]).max() + 3 * r, (s[:, 1] + s[:, 3]).max() + 3 * r
+        z = lab[y0:y1, x0:x1]
+        m = cv2.morphologyEx(np.isin(z, ids).astype(np.uint8), cv2.MORPH_CLOSE, ker)
+        # le punte tagliate dagli angoli e dalle scritte: pezzetti stretti attaccati all'area
+        limite = 1.5 * np.median(st[ids, 4])
+        largo = 1.6 * np.median([b[1] for b in buone])
+        for _ in range(3):
+            intorno = np.unique(z[(cv2.dilate(m, ker) > 0) & (z > 0)])
+            nuovi = [i for i in intorno if i not in ids and strette.get(i, np.inf) <= largo and st[i, 4] <= limite
+                     and _contatto(z == i, m, ker) >= 0.3]
+            if not nuovi:
+                break
+            ids = ids + [int(i) for i in nuovi]
+            m = cv2.morphologyEx(np.isin(z, ids).astype(np.uint8), cv2.MORPH_CLOSE, ker)
+        m = _riempi_buchi_piccoli(m, 2 * np.median(st[ids, 4]))
+        out.append((m, int(x0), int(y0), ids))
+    return out
+
+
+def togli_retini(muri, ppm, sottile, dpi=200):
+    """Toglie le righe parallele che riempiono un'area tratteggiata: resta il suo contorno, e
+    l'area è uno spazio solo."""
+    # linee ingrossate di un pixel: un contorno interrotto non deve aprire una striscia all'esterno
+    libero = 1 - cv2.dilate(muri.astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_CROSS, (3, 3)))
+    sottile += 2
+    chiuso = cv2.morphologyEx(muri.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    H, W = muri.shape
+    _, lab, st, _ = cv2.connectedComponentsWithStats(libero, connectivity=4)
+    muri = muri.copy()
+    ker = np.ones((7, 7), np.uint8)
+    for m, x, y, ids in aree_tratteggiate(lab, st, _sul_bordo(st, H, W), ppm, sottile, dpi):
+        z = lab[y:y + m.shape[0], x:x + m.shape[1]]
+        m = m[:z.shape[0], :z.shape[1]]
+        # il contorno è l'inchiostro che confina con quello che sta fuori: quello non si tocca
+        limite = 2 * np.median(st[ids, 4])
+        fuori = (z > 0) & ~np.isin(z, ids) & ((m == 0) | (st[z, 4] > limite))
+        contorno = cv2.dilate(fuori.astype(np.uint8), ker) > 0
+        q = muri[y:y + z.shape[0], x:x + z.shape[1]]
+        # chiude solo la linea del contorno, non gli attacchi delle righe
+        linea = cv2.dilate(fuori.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+        q[linea & (chiuso[y:y + z.shape[0], x:x + z.shape[1]] > 0)] = 1
+        q[(m > 0) & ~contorno] = 0
+    return muri
+
+
+def _contatto(pezzo, m, ker):
+    """Parte del contorno di un pezzetto che si affaccia sull'area m."""
+    p = pezzo.astype(np.uint8)
+    bordo = p & (1 - cv2.erode(np.pad(p, 1), np.ones((3, 3), np.uint8))[1:-1, 1:-1])
+    return (bordo & cv2.dilate(m, ker)).sum() / max(1, bordo.sum())
+
+
+def trova_vani(img, ppm, limiti=(), porte=True, scritte=(), dpi=200):
     """img: scansione in grigi; ppm: pixel per metro; limiti: linee tracciate dall'utente
     (liste di punti in pixel) che fanno da muro. Restituisce (vani, info)."""
     H, W = img.shape
-    simboli = simboli_circolari(inchiostro(img))
-    muri = muri_e_confini(img, ppm, limiti, porte, scritte)
+    ink = inchiostro(img)
+    simboli = simboli_circolari(ink, dpi)
+    muri = muri_e_confini(img, ppm, limiti, porte, scritte, dpi)
     libero = (1 - muri).astype(np.uint8)
     n, lab, st, _ = cv2.connectedComponentsWithStats(libero, connectivity=4)
-    sottile = K.spessore_sottile(inchiostro(img))
+    sottile = K.spessore_sottile(ink)
     lab = unisci_occhielli(lab, st, sottile)
     m2 = st[:, 4] / ppm ** 2
     bordo = _sul_bordo(st, H, W)
@@ -641,7 +791,7 @@ def trova_vani(img, ppm, limiti=(), porte=True, scritte=()):
         x, y, w, h, _ = st[esterno]
         info['esterno'] = (int(x), int(y), int(x + w), int(y + h))
     # confini del lotto e strade possono dividere l'esterno in tanti pezzi: resta la cornice
-    cornice = _cornice(inchiostro(img)) if esterno < 0 else None
+    cornice = _cornice(ink) if esterno < 0 else None
     if cornice:
         info['esterno'] = cornice
 
@@ -649,6 +799,17 @@ def trova_vani(img, ppm, limiti=(), porte=True, scritte=()):
         h, w = v.maschera.shape
         x0, y0, x1, y1 = cornice
         return v.x - x0 <= 6 or v.y - y0 <= 6 or x1 - v.x - w <= 6 or y1 - v.y - h <= 6
+
+    def lungo_la_cornice(i):
+        """Lo spazio bianco che corre lungo la cornice è l'esterno, anche se strade e confini
+        lo dividono in più pezzi."""
+        if not cornice or st[i, 4] < 0.02 * (cornice[2] - cornice[0]) * (cornice[3] - cornice[1]):
+            return False
+        x0, y0, x1, y1 = cornice
+        r = 8
+        lati = (lab[y0:y0 + r, x0:x1], lab[y1 - r:y1, x0:x1], lab[y0:y1, x0:x0 + r].T, lab[y0:y1, x1 - r:x1].T)
+        tocca = sum(int((q == i).any(0).sum()) for q in lati)
+        return tocca >= CORNICE_ESTERNO * 2 * (x1 - x0 + y1 - y0)
 
     def fuori_disegno(i):
         if info['esterno'] is None:
@@ -705,6 +866,8 @@ def trova_vani(img, ppm, limiti=(), porte=True, scritte=()):
         if fuori_disegno(i):
             info['intestazione'] += 1
             continue
+        if lungo_la_cornice(i):
+            continue
         if largh(i) < MIN_LARGH:
             continue
         x, y, w, h, _ = st[i]
@@ -735,7 +898,7 @@ def trova_vani(img, ppm, limiti=(), porte=True, scritte=()):
             tenuti.append(v)
         vani = _riquadri_scala(tenuti, scale, ppm, sottile)
 
-    vani, tolti = _togli_simboli(vani, inchiostro(img), lab, esterno, ppm)
+    vani, tolti = _togli_simboli(vani, ink, lab, esterno, ppm, dpi)
     if tolti:
         info['simboli'] = info.get('simboli', 0) + tolti
 
@@ -743,6 +906,8 @@ def trova_vani(img, ppm, limiti=(), porte=True, scritte=()):
     if esterno >= 0:
         ker = np.ones((2 * ANELLO_CORTILE_PX + 1,) * 2, np.uint8)
         r = ANELLO_CORTILE_PX
+        # l'esterno vero: senza le intercapedini aperte dei muri, strette come un muro
+        spazio = cv2.morphologyEx((lab == esterno).astype(np.uint8), cv2.MORPH_OPEN, np.ones((r + 1, r + 1), np.uint8)) > 0
         for v in vani:
             if v.tipo != 'vano':
                 continue
@@ -752,9 +917,13 @@ def trova_vani(img, ppm, limiti=(), porte=True, scritte=()):
             m = np.zeros((y1 - y0, x1 - x0), np.uint8)
             m[v.y - y0:v.y - y0 + h, v.x - x0:v.x - x0 + w] = v.maschera
             anello = cv2.dilate(m, ker) & (1 - m)
-            ext = (lab[y0:y1, x0:x1] == esterno) & (anello > 0)
+            ext = spazio[y0:y1, x0:x1] & (anello > 0)
             # frazione del contorno che vede l'esterno oltre una linea sottile
-            cont = cv2.dilate(ext.astype(np.uint8), ker) & m
+            # (due linee vicine sono le facce di un muro sottile, non un confine)
+            fra = cv2.dilate(ext.astype(np.uint8), ker) & anello & ~spazio[y0:y1, x0:x1]
+            doppia = fra & (ink[y0:y1, x0:x1] == 0)
+            semplice = ext & (cv2.dilate(doppia, ker) == 0)
+            cont = cv2.dilate(semplice.astype(np.uint8), ker) & m
             bordo_v = m & (1 - cv2.erode(m, np.ones((3, 3), np.uint8)))
             if bordo_v.sum() and (cont & bordo_v).sum() / bordo_v.sum() > SOGLIA_CORTILE:
                 v.tipo = 'cortile'

@@ -68,7 +68,16 @@ DESTINAZIONI = {
     'Portico': ['portico', 'porticato', 'tettoia'],
     'Cortile': ['cortile', 'corte', 'area scoperta', 'chiostrina', 'cavedio'],
     'Giardino': ['giardino'],
+    'Bar': ['bar'],
+    'Ristorante': ['ristorante', 'self service'],
+    'Reception': ['reception'],
+    'Dispensa': ['dispensa'],
+    'Infermeria': ['infermeria'],
+    'Ascensore': ['ascensore', 'vano ascensore'],
+    'Piscina': ['piscina'],
+    'Solarium': ['solarium'],
 }
+ALL_APERTO = {'Balcone', 'Terrazzo', 'Veranda', 'Portico', 'Cortile', 'Giardino', 'Piscina', 'Solarium'}
 
 CONF_MINIMA = 55          # affidabilità minima di una parola letta con l'OCR (0-100)
 INGRANDIMENTO = 2         # la scansione a 200 dpi si legge meglio ingrandita (scritte di 2 mm)
@@ -95,6 +104,8 @@ def normalizza(t: str) -> str:
     t = re.sub(r'[^a-z0-9]+', ' ', t)
     return ' '.join(t.split())
 
+
+CARTELLINO = '#scheda'       # etichetta «SCHEDA "A"»: il suo riquadro non è una stanza
 
 _VARIANTI = {}
 for _nome, _var in DESTINAZIONI.items():
@@ -152,7 +163,7 @@ def _etichette_da_parole(parole) -> list:
     for k, p in enumerate(parole):
         if k in usate:
             continue
-        nome = destinazione(p.testo)
+        nome = CARTELLINO if normalizza(p.testo) == 'scheda' else destinazione(p.testo)
         if nome:
             out.append(Etichetta(nome, (p.x0 + p.x1) / 2, (p.y0 + p.y1) / 2))
     return out
@@ -259,12 +270,12 @@ def _esegui(t, argomenti, timeout=120):
                           timeout=timeout, **opz)
 
 
-def _ocr(img, t) -> list:
+def _ocr(img, t, psm='11') -> list:
     """Parole lette da Tesseract in un'immagine: (testo, conf, x, y, w, h, riga)."""
     with tempfile.TemporaryDirectory(prefix='areaplan_ocr_') as td:
         f = Path(td) / 'p.png'
         cv2.imwrite(str(f), img)
-        r = _esegui(t, [str(f), 'stdout', '-l', 'ita', '--psm', '11', '-c', 'tessedit_create_tsv=1'])
+        r = _esegui(t, [str(f), 'stdout', '-l', 'ita', '--psm', psm, '-c', 'tessedit_create_tsv=1'])
     out = []
     for row in csv.DictReader(io.StringIO(r.stdout), delimiter='\t', quoting=csv.QUOTE_NONE):
         testo = (row.get('text') or '').strip()
@@ -346,6 +357,29 @@ def etichette_pagina(path, i, img=None, vettoriale=False):
     return _senza_doppioni(_etichette_da_parole(parole)), riquadri
 
 
+def cartellini(img, riquadri) -> list:
+    """Fra i riquadri (x0, y0, x1, y1 in pixel) quelli che contengono la scritta «SCHEDA …»:
+    restituisce un'Etichetta CARTELLINO per ognuno."""
+    t = trova_tesseract()
+    if t is None or not disponibile():
+        return []
+    out = []
+    for x0, y0, x1, y1 in riquadri:
+        # si legge solo l'interno, senza le linee del riquadro, molto ingrandito
+        z = img[y0 + 3:y1 - 3, x0 + 3:x1 - 3]
+        if min(z.shape) < 10:
+            continue
+        z = cv2.copyMakeBorder(cv2.resize(z, None, fx=4, fy=4, interpolation=cv2.INTER_CUBIC),
+                               40, 40, 40, 40, cv2.BORDER_CONSTANT, value=255)
+        giri = (1, 3, 0) if z.shape[0] > z.shape[1] else (0, 1, 3)
+        for giro in giri:
+            parole = _ocr(np.ascontiguousarray(np.rot90(z, giro)), t, psm='6')
+            if any(difflib.SequenceMatcher(None, 'scheda', normalizza(p[0])).ratio() >= 0.8 for p in parole):
+                out.append(Etichetta(CARTELLINO, (x0 + x1) / 2 / P.K, (y0 + y1) / 2 / P.K))
+                break
+    return out
+
+
 def _senza_doppioni(etichette, distanza=6.0):
     out = []
     for e in etichette:
@@ -362,6 +396,6 @@ def nome_per_anelli(anelli, etichette) -> str:
     esterno = anelli[0] if isinstance(anelli[0][0], (tuple, list)) else anelli
     nomi = []
     for e in sorted(etichette, key=lambda e: (e.y, e.x)):
-        if G.contiene(esterno, e.x, e.y) and e.nome not in nomi:
+        if e.nome != CARTELLINO and G.contiene(esterno, e.x, e.y) and e.nome not in nomi:
             nomi.append(e.nome)
     return ' + '.join(nomi)

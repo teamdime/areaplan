@@ -629,6 +629,11 @@ class PaginaRevisione(QWidget):
             if pl.motore != E.VERSIONE_MOTORE and pl.stato in (PRONTA, DA_CONTROLLARE):
                 # elaborata con una versione precedente: stanze tratteggiate con i contorni nuovi.
                 # Le zone già fatte e le planimetrie confermate restano come sono.
+                try:
+                    pl.riduzione = P.riduzione_foglio(self.progetto.percorso_pdf(pl), pl.pagina)
+                    pl.ricalcola_stato()
+                except (P.ErrorePDF, OSError):
+                    pass
                 self._ricalcola_proposte()
         self.ridisegna(tutto=True)
         QTimer.singleShot(0, self.inquadra)
@@ -685,7 +690,7 @@ class PaginaRevisione(QWidget):
             vis = set(self.visibili())
             self.sel_proposte = [i for i in self.sel_proposte if i in vis]
             self.vista.disegna_proposte(pl.proposte, set(range(len(pl.proposte))) - vis, set(self.sel_proposte))
-            self.vista.disegna_scala(pl.scala, modificabile=mod)
+            self.vista.disegna_scala(pl.scala, modificabile=mod, riduzione=pl.riduzione)
             self.vista.disegna_limiti(pl.limiti)
         self.vista.disegna_zone(pl.zone, self.colore_hex, pl.pt_per_m, set(self.selezione))
         sel = self.zona_selezionata()
@@ -732,8 +737,10 @@ class PaginaRevisione(QWidget):
                                  'premi «Imposta la scala con due clic».</span>')
         else:
             fonte = 'letta dal PDF' if s.fonte == 'pdf' else 'impostata a mano'
-            comune = P.scala_comune(s.rapporto)
-            self.l_rapporto.setText(f'1:{round(s.rapporto)}')
+            comune = P.scala_comune(self.pl.scala_disegno)
+            self.l_rapporto.setText(f'1:{round(self.pl.scala_disegno)}')
+            if self.pl.riduzione > 1:
+                fonte += ' · foglio ridotto'
             self.l_fonte.setText(fonte + ('' if comune else f' · <b style="color:{S.AMBRA}">insolita</b>'))
             self.l_scala.setText('Trascina i punti rossi sulle tacche per correggerla.'
                                  if self._modificabile(avvisa=False) else
@@ -1157,7 +1164,8 @@ class PaginaRevisione(QWidget):
             try:
                 img = self._immagine_analisi(pl)
                 self._cache_muri = {'chiave': chiave,
-                                    'muri': E.muri_pagina(img, self._ppm_analisi(pl), pl.limiti, pl.scritte)}
+                                    'muri': E.muri_pagina(img, self._ppm_analisi(pl), pl.limiti, pl.scritte,
+                                                          pl.riduzione)}
             finally:
                 QApplication.restoreOverrideCursor()
         return self._cache_muri['muri']
@@ -1175,7 +1183,8 @@ class PaginaRevisione(QWidget):
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             img = self._immagine_analisi(pl)
-            proposte, _ = E.proposte_da_scansione(img, self._ppm_analisi(pl), pl.limiti, pl.scritte)
+            proposte, _ = E.proposte_da_scansione(img, self._ppm_analisi(pl), pl.limiti, pl.scritte, pl.riduzione)
+            proposte = E.senza_cartellini(proposte, pl.etichette, pl.riduzione)
             for p in proposte:
                 p.nome = O.nome_per_anelli(p.punti, pl.etichette)
             pl.proposte, pl.motore = proposte, E.VERSIONE_MOTORE
