@@ -227,3 +227,78 @@ def test_il_tasto_destro_sul_vertice_toglie_ancora_il_punto(tmp_path, risposte, 
     assert len(r.pl.zone[0].punti) == n - 1 and not aperti
     r._clic_destro(QPointF(*c))
     assert aperti == [c]
+
+
+# ---------------------------------------------------------------- colorare tutte le stanze insieme
+def _con_area_aperta(r):
+    """Aggiunge un terreno (area aperta) alle stanze trovate."""
+    from motore.elabora import Proposta
+    r.pl.proposte.append(Proposta([(20, 20), (80, 20), (80, 60), (20, 60)], 'cortile'))
+    r.ridisegna(tutto=True)
+
+
+def test_colora_tutte_le_stanze_con_un_clic_e_un_solo_annulla(tmp_path, risposte):
+    w, r = _aperte(tmp_path)
+    _con_area_aperta(r)
+    clic(r, *S.centro_pt('soggiorno'))                       # già colorata: non cambia
+    prima = r.pl.zone[0]
+    r.colore = r.imp.colori[3].id
+    n = len(r.visibili())
+    aperte = [i for i in r.visibili() if r.pl.proposte[i].tipo == 'cortile']
+    assert len(aperte) == 2                                  # il cortile del disegno e il terreno
+    assert r.b_colora.isEnabled() and f'({n - 2})' in r.b_colora.text()
+    r.b_colora.click()
+    assert r.pl.zone[0] is prima and prima.colore == r.imp.colori[0].id
+    assert len(r.pl.zone) == n - 1 and {z.colore for z in r.pl.zone[1:]} == {r.imp.colori[3].id}
+    assert r.pl.area_sovrapposta_m2() < 0.05                 # niente è contato due volte
+    # restano solo le aree aperte, e il messaggio lo dice
+    assert r.visibili() == aperte
+    assert '2 aree aperte' in r.l_selezione.text() and not r.b_colora.isEnabled()
+    r.annulla()
+    assert len(r.pl.zone) == 1 and len(r.visibili()) == n and r.b_colora.isEnabled()
+    r.ripeti()
+    assert len(r.pl.zone) == n - 1
+
+
+def test_colora_tutte_da_le_stesse_misure_dei_clic(tmp_path, risposte):
+    w, r = _aperte(tmp_path)
+    for nome in ('soggiorno', 'camera', 'bagno'):
+        clic(r, *S.centro_pt(nome))
+    clic_m2 = sorted(round(z.area_m2(r.pl.pt_per_m), 3) for z in r.pl.zone)
+    r.annulla(), r.annulla(), r.annulla()
+    r.b_colora.click()
+    tutte = [round(z.area_m2(r.pl.pt_per_m), 3) for z in r.pl.zone]
+    assert all(a in tutte for a in clic_m2)
+
+
+def test_colora_solo_le_stanze_selezionate_e_non_quelle_tolte(tmp_path, risposte):
+    w, r = _aperte(tmp_path)
+    _con_area_aperta(r)
+    r.imposta_modo('seleziona')
+    clic(r, *S.centro_pt('camera'))
+    clic(r, 50, 40)                                          # l'area aperta, se scelta apposta, vale
+    assert 'selezionate (2)' in r.b_colora.text()
+    r.b_colora.click()
+    assert sorted(z.origine for z in r.pl.zone) == ['cortile', 'vano'] and r.sel_proposte == []
+    _voce(r, *S.centro_pt('bagno'), 'Togli questa stanza').trigger()
+    r.b_colora.click()
+    assert r.zona_in(*S.centro_pt('bagno')) is None and r.zona_in(*S.centro_pt('soggiorno'))
+
+
+def test_confermata_non_si_colora(tmp_path, risposte):
+    from motore.progetto import CONFERMATA
+    w, r = _aperte(tmp_path)
+    r.pl.stato = CONFERMATA
+    r.ridisegna(tutto=True)
+    assert not r.b_colora.isEnabled()
+    r.colora_tutte()
+    assert not r.pl.zone
+
+
+def test_colora_tutte_tiene_le_destinazioni_lette(tmp_path, risposte):
+    c = tmp_path / 'pdf'
+    S.scrivi_pdf_vettoriale(c / 'cad.pdf')
+    r = elaborata(tmp_path, c).revisione
+    r.colore = r.imp.colori[0].id
+    r.b_colora.click()
+    assert r.zona_in(*S.centro_vett_pt('camera')).nome == 'Camera'

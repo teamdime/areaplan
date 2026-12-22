@@ -414,7 +414,7 @@ class PaginaRevisione(QWidget):
         b_col.clicked.connect(self.gestisci_colori)
         testa.addWidget(b_col)
         cl.addLayout(testa)
-        self.l_colori_aiuto = QLabel('Scegli un colore, poi clicca le stanze.')
+        self.l_colori_aiuto = QLabel('Scegli un colore, poi clicca le stanze o colorale tutte insieme.')
         self.l_colori_aiuto.setObjectName('nota')
         self.l_colori_aiuto.setWordWrap(True)
         cl.addWidget(self.l_colori_aiuto)
@@ -426,6 +426,10 @@ class PaginaRevisione(QWidget):
         self.lista_colori.setVerticalScrollMode(QListWidget.ScrollPerPixel)
         self.lista_colori.itemClicked.connect(self._colore_cliccato)
         cl.addWidget(self.lista_colori, 1)
+        self.b_colora = QPushButton('Colora tutte le stanze')
+        self.b_colora.setEnabled(False)
+        self.b_colora.clicked.connect(self.colora_tutte)
+        cl.addWidget(self.b_colora)
         linea = QFrame()
         linea.setFixedHeight(1)
         linea.setStyleSheet(f'background: {S.LINEA};')
@@ -692,6 +696,7 @@ class PaginaRevisione(QWidget):
             self.vista.disegna_proposte(pl.proposte, set(range(len(pl.proposte))) - vis, set(self.sel_proposte))
             self.vista.disegna_scala(pl.scala, modificabile=mod, riduzione=pl.riduzione)
             self.vista.disegna_limiti(pl.limiti)
+            self._aggiorna_colora(vis, mod)
         self.vista.disegna_zone(pl.zone, self.colore_hex, pl.pt_per_m, set(self.selezione))
         sel = self.zona_selezionata()
         self.vista.disegna_vertici(sel if len(self.selezione) == 1 and mod else None)
@@ -1120,19 +1125,77 @@ class PaginaRevisione(QWidget):
             return
         self._aggiungi_stanza(anelli, 'vano', pl.nome_per(anelli[0]) if anelli else '')
 
-    def _aggiungi_stanza(self, anelli_stanza, origine, nome=''):
-        """Nuove zone del colore scelto; la parte già dentro altre zone non si aggiunge."""
-        pl = self.pl
-        altre = [z.punti for z in pl.zone]
+    def _parte_libera(self, anelli_stanza, altre):
+        """(anelli da colorare, vero se una parte era già dentro altre zone): in una stanza in
+        parte già colorata (es. dopo un'unione) si prende solo la parte libera."""
         soglia = self._soglia_pt2()
         anelli, tagliata = [], False
         for a in anelli_stanza:
             if altre and G.area_coperta(a, altre) >= soglia:
-                # in parte già colorata (es. dopo un'unione): si aggiunge solo la parte libera
                 anelli += G.togli_coperto(a, altre, soglia, self._spessore_pt())
                 tagliata = True
             else:
                 anelli.append(list(a))
+        return anelli, tagliata
+
+    def _da_colorare(self, visibili):
+        """Indici delle stanze che «Colora tutte» colora: quelle selezionate, se ce ne sono,
+        altrimenti tutte tranne le aree aperte (cortili, terreni), che falserebbero i totali."""
+        if self.sel_proposte:
+            return list(self.sel_proposte)
+        return [i for i in visibili if self.pl.proposte[i].tipo != 'cortile']
+
+    def _aggiorna_colora(self, visibili, modificabile):
+        n = len(self._da_colorare(visibili))
+        if self.sel_proposte:
+            testo = f'Colora le stanze selezionate ({n})'
+            aiuto = 'Dà il colore scelto alle stanze selezionate'
+        else:
+            testo = f'Colora tutte le stanze ({n})' if n else 'Colora tutte le stanze'
+            aiuto = ('Dà il colore scelto a tutte le stanze non ancora colorate di questa planimetria. '
+                     'Le aree aperte (azzurre) restano fuori: si colorano con un clic')
+        self.b_colora.setText(testo)
+        self.b_colora.setToolTip(aiuto)
+        self.b_colora.setEnabled(bool(n and self.colore and modificabile))
+
+    def colora_tutte(self):
+        """Il colore scelto a tutte le stanze trovate (o a quelle selezionate), in un colpo solo:
+        un solo Annulla le riporta come prima."""
+        pl = self.pl
+        if not pl or not self.colore or not self._modificabile():
+            return
+        solo_scelte = bool(self.sel_proposte)
+        visibili = self.visibili()
+        indici = self._da_colorare(visibili)
+        # prima le piccole: una stanza dentro un'altra resta una zona a sé
+        indici.sort(key=lambda i: G.area_anello(pl.proposte[i].punti))
+        altre = [z.punti for z in pl.zone]
+        nuove, n = [], 0
+        for i in indici:
+            q = pl.proposte[i]
+            anelli, _ = self._parte_libera([list(q.punti)], altre)
+            nome = q.nome or pl.nome_per(q.punti)
+            nuove += [Zona(self.colore, a, origine=q.tipo, nome=nome) for a in anelli]
+            altre += anelli
+            n += bool(anelli)
+        if not nuove:
+            return
+        self.imposta_modo(MODO_ASSEGNA)
+        pl.memorizza()
+        pl.zone += nuove
+        self.selezione = []
+        self._dopo_modifica(tutto=True)
+        testo = f'{plurale(n, "stanza colorata", "stanze colorate")} con "{self.imp.colore(self.colore).nome}".'
+        aperte = 0 if solo_scelte else len(visibili) - len(indici)
+        if aperte:
+            testo += (' Un\'area aperta (azzurra) è rimasta fuori.' if aperte == 1 else
+                      f' {aperte} aree aperte (azzurre) sono rimaste fuori.')
+        self.l_selezione.setText(testo + ' Se era un errore: Annulla.')
+
+    def _aggiungi_stanza(self, anelli_stanza, origine, nome=''):
+        """Nuove zone del colore scelto; la parte già dentro altre zone non si aggiunge."""
+        pl = self.pl
+        anelli, tagliata = self._parte_libera(anelli_stanza, [z.punti for z in pl.zone])
         if not anelli:
             self.l_selezione.setText('Questa stanza è già tutta dentro un\'altra zona.')
             return
