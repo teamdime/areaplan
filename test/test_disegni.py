@@ -443,3 +443,114 @@ def test_porta_con_anta_e_testata_con_un_pixel_mancante():
     f.linea(15.05, 9.95, 15.75, 9.95)
     f.img[int(9.5 * PPM), int(15.42 * PPM)] = 255
     controlla(f, stanze)
+
+
+# ---- muri a trattini, linee sovrapposte, crepe
+
+def _area(vani, x, y):
+    r = in_punto(vani, x, y)
+    assert len(r) == 1, (x, y, len(r))
+    return m2(r[0])
+
+
+def _cabine_a_trattini(f, x=5.0, y=5.0, n=4, lato=1.6, spigoli=0.2):
+    """Una fila di cabine tutte a trattini: agli spigoli il trattino è piegato (L e T)."""
+    xs = [x + i * lato for i in range(n + 1)]
+    for yy in (y, y + lato):
+        for a, b in zip(xs, xs[1:]):
+            f.linea(a, yy, a + spigoli, yy)
+            f.linea(b - spigoli, yy, b, yy)
+            f.tratteggio(a + spigoli + 0.12, yy, b - spigoli - 0.1, yy, 0.25, 0.12)
+    for a in xs:
+        f.linea(a, y, a, y + spigoli)
+        f.linea(a, y + lato - spigoli, a, y + lato)
+        f.tratteggio(a, y + spigoli + 0.12, a, y + lato - spigoli - 0.1, 0.25, 0.12)
+    return [(a + lato / 2, y + lato / 2) for a in xs[:-1]], lato ** 2
+
+
+@pytest.mark.parametrize('gradi', [0, 45])
+def test_cabine_a_trattini_con_gli_spigoli_piegati(gradi):
+    f = Foglio()
+    centri, attesa = _cabine_a_trattini(f, x=16, y=14)
+    dove = _ruota(f, gradi) if gradi else lambda x, y: (x, y)
+    vani = f.vani()
+    for x, y in centri:
+        assert _area(vani, *dove(x, y)) == pytest.approx(attesa, rel=0.12)
+
+
+def _fila_di_stanze(f, n=5, lato=2.5):
+    for i in range(n + 1):
+        f.linea(5 + i * lato, 5, 5 + i * lato, 5 + lato)
+    f.linea(5, 5, 5 + n * lato, 5)
+    f.linea(5, 5 + lato, 5 + n * lato, 5 + lato)
+    return [(5 + (i + 0.5) * lato, 5 + lato * 0.15) for i in range(n)], lato ** 2
+
+
+@pytest.mark.parametrize('spessore', [1, 2])
+def test_confine_tratteggiato_storto_non_taglia_le_stanze(spessore):
+    f = Foglio(spessore=spessore)
+    centri, _ = _fila_di_stanze(f)
+    attesa = (2.5 - (2 * spessore - 1) / PPM) ** 2      # meno lo spessore delle linee
+    f.tratteggio(3, 5.7, 20, 7.3, 0.5, 0.3)
+    vani = f.vani()
+    for x, y in centri:
+        assert _area(vani, x, y) == pytest.approx(attesa, rel=0.04)
+
+
+def test_parete_tratteggiata_in_squadra_divide_ancora():
+    """Una linea a trattini parallela ai muri può essere una parete vera: resta."""
+    f = Foglio()
+    f.rett(5, 5, 13, 9)
+    f.tratteggio(9, 5, 9, 9)
+    vani = f.vani()
+    assert _area(vani, 7, 7) == pytest.approx(16, rel=0.05)
+    assert _area(vani, 11, 7) == pytest.approx(16, rel=0.05)
+
+
+def test_vetrata_a_trattini_fra_due_muri_doppi_storti_resta_un_muro():
+    """La facciata non è in squadra con le cabine: i trattini sono la sua continuazione."""
+    from motore.sovrapposte import linee_sovrapposte
+    f = Foglio(spessore=1)
+    f.rett(5, 5, 15, 8)
+    d = np.array([10, 1.6]) / np.hypot(10, 1.6)
+    n = np.array([-d[1], d[0]]) * 0.12
+    p = np.array([5.0, 9.0])
+    for a, b in ((0, 3), (6, 10)):
+        for s in (0, 1):
+            f.linea(*(p + a * d + s * n), *(p + b * d + s * n))
+    f.tratteggio(*(p + 3.15 * d), *(p + 5.9 * d), 0.4, 0.25)
+    ink = V.inchiostro(f.img)
+    assert linee_sovrapposte(ink, PPM, [0.0, np.pi / 2]).sum() == 0
+
+
+def test_crepa_di_un_pixel_non_e_un_passaggio():
+    f = Foglio()
+    f.rett(5, 5, 13, 9)
+    f.linea(9, 5, 9, 9)
+    m = 1 - (f.img > 0).astype(np.uint8)
+    r = int(7 * PPM)
+    m[r:r + 2, int(9 * PPM) - 3:int(9 * PPM) + 4] = 0
+    assert cv2.connectedComponents(1 - m, connectivity=4)[0] == 3
+    assert cv2.connectedComponents((1 - V.chiudi_crepe(m, PPM)).astype(np.uint8), connectivity=4)[0] == 4
+
+
+def test_varco_vero_non_e_una_crepa():
+    f = Foglio()
+    f.rett(5, 5, 13, 9)
+    f.linea(9, 5, 9, 9)
+    f.cancella(8.9, 6.5, 9.1, 7.4)
+    m = 1 - (f.img > 0).astype(np.uint8)
+    assert (V.chiudi_crepe(m, PPM) == m).all()
+
+
+def test_nessuna_chiusura_accanto_a_un_muro():
+    """Una lineetta fra due spalle non è una porta se il muro continua lì accanto."""
+    f = Foglio()
+    f.rett(5, 5, 13, 9)
+    f.linea(5, 7, 13, 7)
+    for x in (7.0, 7.9):
+        f.linea(x - 0.4 if x < 7.5 else x, 7.12, x if x < 7.5 else x + 0.4, 7.12)
+    f.linea(7.45, 6.95, 7.45, 7.3)
+    vani = f.vani()
+    assert _area(vani, 9, 6) == pytest.approx(16, rel=0.05)
+    assert _area(vani, 11, 8.3) == pytest.approx(16, rel=0.08)

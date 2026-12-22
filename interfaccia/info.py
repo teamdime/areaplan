@@ -4,7 +4,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-VERSIONE = '1.6.1'
+VERSIONE = '1.6.2'
 
 
 def cartella_risorse() -> Path:

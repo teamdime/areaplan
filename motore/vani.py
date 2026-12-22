@@ -17,6 +17,7 @@ import cv2
 
 from . import aperture as A
 from .ante import porte_con_anta
+from .sovrapposte import linee_sovrapposte
 from . import contorni as K
 
 # soglie (in metri reali, salvo dove indicato in pixel a 200 dpi, cioè su carta)
@@ -78,17 +79,79 @@ def inchiostro(img):
 
 
 TRATTEGGIO_MAX_M = 1.6         # un trattino di una linea tratteggiata non è più lungo di così
+SPIGOLO_VUOTO_M = 0.4          # dallo spigolo la linea riprende subito: oltre c'è una porta o un corridoio
+PEZZO_VUOTO_M = 0.2
+SFALSATO_PX = 3.0
+_ANGOLI = np.radians(np.arange(0, 90, 5))
 
 
-def unisci_tratteggi(ink, ppm, dpi=200, intere=False):
+def _bracci(xs, ys):
+    """Lo spigolo di una linea tratteggiata è un trattino piegato (L, T): i suoi due bracci dritti
+    come [(cx, cy, dx, dy, da, a, lunghezza)]. Vuoto se la macchia è fatta in un altro modo."""
+    x0, y0 = xs.mean(), ys.mean()
+    migliore = None
+    for t in _ANGOLI:
+        u = (xs - x0) * np.cos(t) + (ys - y0) * np.sin(t)
+        v = (ys - y0) * np.cos(t) - (xs - x0) * np.sin(t)
+        fasce = []
+        for lungo, largo in ((u, v), (v, u)):
+            c = np.round(largo - largo.min()).astype(int)
+            q = np.convolve(np.bincount(c, minlength=3), np.ones(3), 'valid')
+            fasce.append((c >= q.argmax()) & (c <= q.argmax() + 2))
+        coperti = (fasce[0] | fasce[1]).mean()
+        if migliore is None or coperti > migliore[0]:
+            migliore = coperti, t, u, v, fasce
+    coperti, t, u, v, fasce = migliore
+    if coperti < 0.85:
+        return []
+    out = []
+    for f, lungo, largo, a in ((fasce[0], u, v, t), (fasce[1], v, u, t + np.pi / 2)):
+        l = np.sort(lungo[f])
+        if len(l) < 5 or np.diff(l).max() > 2.1 or np.ptp(l) + 1 < 5:
+            continue
+        dx, dy, m, w = np.cos(a), np.sin(a), (l[0] + l[-1]) / 2, largo[f].mean()
+        if a > t:
+            w = -w                     # il secondo asse, girato di 90°, ha il traverso rovesciato
+        lun = l[-1] - l[0] + 1
+        out.append((x0 + m * dx - w * dy, y0 + m * dy + w * dx, dx, dy, -lun / 2 + 0.5, lun / 2 - 0.5, lun))
+    return out if len(out) == 2 else []
+
+
+def _prosegue(ink, x, y, dx, dy, g):
+    """Vero se dal punto (x, y) l'inchiostro continua in linea per almeno g pixel."""
+    H, W = ink.shape
+    for t in np.arange(0, g, 1.0):
+        if not any(0 <= iy < H and 0 <= ix < W and ink[iy, ix] for ix, iy in
+                   ((int(round(x + dx * t - s * dy)), int(round(y + dy * t + s * dx))) for s in (0, 1, -1))):
+            return False
+    return True
+
+
+def _riprende_subito(ink, x, y, dx, dy, g):
+    """Il punto in cui la linea riprende, al massimo a g pixel dal capo di un trattino."""
+    H, W = ink.shape
+    for t in np.arange(1.5, g + 1.5, 0.5):
+        for s in (0, 1, -1):
+            ix, iy = int(round(x + dx * t - s * dy)), int(round(y + dy * t + s * dx))
+            if 0 <= ix < W and 0 <= iy < H and ink[iy, ix]:
+                return x + dx * t, y + dy * t
+    return None
+
+
+def unisci_tratteggi(ink, ppm, dpi=200, intere=False, scritte=()):
     """Le linee tratteggiate (finestre, confini, muri di altre unità) diventano continue: trattini
     dritti, sottili, sulla stessa retta e con intervalli regolari. Restituisce le linee aggiunte
-    (intere: anche la parte che passa sui trattini)."""
+    (intere: anche la parte che passa sui trattini). Dentro le parole lette con l'OCR (scritte)
+    valgono solo i trattini dritti in fila: una L o una T non è uno spigolo."""
     out = np.zeros_like(ink)
     n, lab, st, cen = cv2.connectedComponentsWithStats(ink, connectivity=8)
     lmax = max(TRATTEGGIO_MAX_M * ppm, 12 * dpi / 25.4)
     dim = np.maximum(st[:, 2], st[:, 3])
     trat = []
+    parole = [(x0, y0, x1, y1) for x0, y0, x1, y1 in scritte if max(x1 - x0, y1 - y0) >= 1.6 * min(x1 - x0, y1 - y0)]
+
+    def in_parola(x, y):
+        return any(x0 - 1 <= x <= x1 + 1 and y0 - 1 <= y <= y1 + 1 for x0, y0, x1, y1 in parole)
     for i in np.nonzero((dim >= 5) & (dim <= lmax))[0]:
         if i == 0:
             continue
@@ -100,32 +163,56 @@ def unisci_tratteggi(ink, ppm, dpi=200, intere=False):
         u = (xs - cen[i][0]) * dx + (ys - cen[i][1]) * dy
         v = (ys - cen[i][1]) * dx - (xs - cen[i][0]) * dy
         lun, spe = np.ptp(u) + 1, np.ptp(v) + 1
-        if spe > 6 or lun < 1.8 * spe or a < 0.6 * lun * min(spe, 2):
+        if spe > 6 and a <= 4 * (w + h):
+            if not in_parola(*cen[i]):
+                trat += [b + (True,) for b in _bracci(xs, ys)]
             continue
-        trat.append((cen[i][0], cen[i][1], dx, dy, u.min(), u.max(), lun))
+        if spe > 6 or lun < (1.5 if spe <= 3 else 1.8) * spe or a < 0.6 * lun * min(spe, 2):
+            continue
+        trat.append((cen[i][0], cen[i][1], dx, dy, u.min(), u.max(), lun, False))
     if len(trat) < 2:
         return out
-    T = np.array(trat)
+    T = np.array(trat, float)
+    piegati = T[:, 7] > 0
     # ogni trattino guarda il più vicino in avanti e indietro sulla propria retta
     vicino = np.full((len(T), 2), -1)
     salto = np.full((len(T), 2), np.inf)
-    for i, (cx, cy, dx, dy, u0, u1, lun) in enumerate(T):
+    sfalsato = np.full((len(T), 2), -1)
+    for i, (cx, cy, dx, dy, u0, u1, lun, piega) in enumerate(T):
         ex, ey = T[:, 0] - cx, T[:, 1] - cy
         u, v = ex * dx + ey * dy, np.abs(ey * dx - ex * dy)
         storto = np.abs(T[:, 2] * dy - T[:, 3] * dx)
-        ok = (v <= 1.5 + 0.02 * np.abs(u)) & (storto <= np.maximum(0.06, 2.0 / np.minimum(lun, T[:, 6])))
-        ok &= (T[:, 6] <= 6 * lun) & (lun <= 6 * T[:, 6])
-        ok[i] = False
+        simili = (storto <= np.maximum(0.06, 2.0 / np.minimum(lun, T[:, 6])))
+        simili &= (T[:, 6] <= 6 * lun) & (lun <= 6 * T[:, 6])
+        simili[i] = False
+        ok = simili & (v <= 1.5 + 0.02 * np.abs(u))
         for k, verso in enumerate((1, -1)):
             capo = u1 if verso == 1 else -u0
             g = verso * u - T[:, 6] / 2 - capo
-            buono = ok & (g > 0) & (g <= np.minimum(2.0 * np.maximum(lun, T[:, 6]), 0.5 * lmax))
+            buono = ok & (g <= np.minimum(2.0 * np.maximum(lun, T[:, 6]), 0.5 * lmax))
+            buono &= ~(piegati | (piega > 0)) | (g <= np.minimum(np.maximum(lun, T[:, 6]), SPIGOLO_VUOTO_M * ppm))
+            # i trattini delle due linee di un muro sono sfalsati e un poco accavallati: se non c'è
+            # di meglio la linea riprende da quelli
+            quasi = simili & (v <= SFALSATO_PX) & (verso * u > 0) & (g > -min(3, 0.3 * lun)) & (g <= PEZZO_VUOTO_M * ppm)
+            if quasi.any():
+                sfalsato[i, k] = int(np.where(quasi, np.abs(g), np.inf).argmin())
+            buono &= g > 0
+            if (buono & ~piegati).any():          # gli spigoli solo dove mancano trattini dritti
+                buono &= ~piegati
             if buono.any():
                 j = int(np.where(buono, g, np.inf).argmin())
                 vicino[i, k], salto[i, k] = j, g[j]
     H, W = ink.shape
-    for i, (cx, cy, dx, dy, u0, u1, lun) in enumerate(T):
-        if (vicino[i] < 0).all():
+    for i, (cx, cy, dx, dy, u0, u1, lun, _) in enumerate(T):
+        if (vicino[i] < 0).all() and (sfalsato[i] < 0).all():
+            if intere or in_parola(cx, cy):       # serve solo per sapere dove ci sono muri veri
+                continue
+            # un solo trattino fra due pezzi di muro che riprendono subito, da una parte e dall'altra
+            g = min(lun, PEZZO_VUOTO_M * ppm)
+            capi = [_riprende_subito(ink, cx + v * dx * c, cy + v * dy * c, v * dx, v * dy, g) for v, c in ((1, u1), (-1, -u0))]
+            # e di là la linea continua davvero nella stessa direzione (non è un «=» fra due lettere)
+            if all(capi) and all(_prosegue(ink, *q, v * dx, v * dy, max(4, 0.5 * lun)) for q, v in zip(capi, (1, -1))):
+                cv2.line(out, *(tuple(int(round(z)) for z in q) for q in capi), 1, 2, lineType=cv2.LINE_8)
             continue
         for k, verso in enumerate((1, -1)):
             capo = u1 if verso == 1 else -u0
@@ -135,14 +222,17 @@ def unisci_tratteggi(ink, ppm, dpi=200, intere=False):
                 qx, qy = T[j, 0], T[j, 1]
             else:
                 # ultimo trattino: la linea arriva fino al muro, se è lì vicino
-                g = 1.6 * salto[i][1 - k] + 2
+                g = 1.6 * salto[i][1 - k] + 2 if np.isfinite(salto[i][1 - k]) else 0
                 t = np.arange(2, g, 0.5)
                 ix, iy = (px + verso * dx * t).astype(int), (py + verso * dy * t).astype(int)
                 dentro = (ix >= 0) & (iy >= 0) & (ix < W) & (iy < H)
                 tocca = np.nonzero(ink[iy[dentro], ix[dentro]])[0]
-                if not len(tocca):
+                if len(tocca):
+                    qx, qy = ix[dentro][tocca[0]], iy[dentro][tocca[0]]
+                elif sfalsato[i, k] >= 0:
+                    qx, qy = T[sfalsato[i, k], 0], T[sfalsato[i, k], 1]
+                else:
                     continue
-                qx, qy = ix[dentro][tocca[0]], iy[dentro][tocca[0]]
             cv2.line(out, (int(round(px)), int(round(py))), (int(round(qx)), int(round(qy))), 1, 2, lineType=cv2.LINE_8)
     return out if intere else out & (1 - ink)
 
@@ -228,11 +318,12 @@ def muri_e_confini(img, ppm, limiti=(), porte=True, scritte=(), dpi=200):
     for x0, y0, x1, y1 in simboli_circolari(ink, dpi):      # la rosa dei venti non è un muro
         ink[y0:y1, x0:x1] = 0
     if porte and ppm >= PORTE_MIN_PPM:
-        ante, chiusure, _ = porte_con_anta(ink, ppm, scritte,
-                                           K.direzioni_principali([(1 - ink).astype(np.uint8)], ppm),
-                                           lambda m: unisci_tratteggi(m, ppm, dpi))
+        direzioni = K.direzioni_principali([(1 - ink).astype(np.uint8)], ppm)
+        ink = ink & (1 - linee_sovrapposte(ink, ppm, direzioni))
+        ante, chiusure, _ = porte_con_anta(ink, ppm, scritte, direzioni,
+                                           lambda m: unisci_tratteggi(m, ppm, dpi, scritte=scritte))
         ink = (ink & (1 - ante)) | chiusure
-    tratteggi = unisci_tratteggi(ink, ppm, dpi, intere=True)
+    tratteggi = unisci_tratteggi(ink, ppm, dpi, intere=True, scritte=scritte)
     ink |= tratteggi
     dritti = su_riga_dritta(ink, dpi) | _muri_a_trattini(ink, tratteggi)
     muri, _ = separa_testo(ink, dritti)
@@ -248,7 +339,7 @@ def muri_e_confini(img, ppm, limiti=(), porte=True, scritte=(), dpi=200):
     muri = salda(muri, ppm, direzioni)
     if porte and ppm >= PORTE_MIN_PPM:
         muri = chiudi_portoni(A.chiudi_porte(muri, ppm, direzioni), ppm, direzioni)
-    return muri
+    return chiudi_crepe(muri, ppm)
 
 
 SCRITTA_MAX_ALTEZZA_MM = 7     # una parola più alta di così non è una scritta di stanza
@@ -364,6 +455,7 @@ def togli_blocchi_di_testo(muri, dpi=200, dritti=None):
 
 PONTE_M = 0.12                # interruzioni del muro più corte di così sono difetti del disegno
 PONTE_MIN_PX, PONTE_MAX_PX = 4, 8
+CREPA_MIN_M2 = 2.0            # una crepa conta se mette in comunicazione due aree più grandi di così
 
 
 def _linea(lunghezza, angolo):
@@ -387,6 +479,31 @@ def salda(muri, ppm, direzioni):
         tratti = cv2.morphologyEx(q, cv2.MORPH_OPEN, _linea(1.5 * l, a))
         out |= cv2.morphologyEx(tratti, cv2.MORPH_CLOSE, _linea(l, a))
     return out[m:-m, m:-m]
+
+
+def chiudi_crepe(muri, ppm):
+    """Un muro sbriciolato dalla scansione può avere una fessura di un pixel o due: non è un
+    passaggio. Si chiude solo se è l'unico collegamento fra due aree grandi."""
+    chiusi = cv2.morphologyEx(np.pad(muri, 2), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))[2:-2, 2:-2]
+    crepe = chiusi & (1 - muri)
+    n, lab, st, _ = cv2.connectedComponentsWithStats((1 - chiusi).astype(np.uint8), connectivity=4)
+    grandi = st[:, 4] >= CREPA_MIN_M2 * ppm ** 2
+    grandi[0] = False
+    if grandi.sum() < 2:
+        return muri
+    grande = grandi[lab]
+    # crepe e celle piccole (l'interno del muro) che si toccano: arrivano a due aree grandi?
+    ng, lg = cv2.connectedComponents(((1 - muri) * ~grande).astype(np.uint8), connectivity=4)
+    coppie = []
+    for a, b in (((slice(1, None), slice(None)), (slice(None, -1), slice(None))),
+                 ((slice(None), slice(1, None)), (slice(None), slice(None, -1)))):
+        for u, v in ((a, b), (b, a)):
+            t = (lg[u] > 0) & grande[v]
+            coppie.append(np.stack([lg[u][t], lab[v][t]], 1))
+    coppie = np.unique(np.concatenate(coppie), axis=0)
+    ponte = np.bincount(coppie[:, 0], minlength=ng) >= 2
+    ponte[0] = False
+    return muri | (crepe & ponte[lg]).astype(np.uint8)
 
 
 OCCHIELLO_MAX_PX = 20         # il bianco chiuso dentro una lettera o un numero (4, 6, a, B...)

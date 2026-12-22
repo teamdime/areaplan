@@ -10,7 +10,7 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
-ANTA_MIN_M, ANTA_MAX_M = 0.25, 1.3
+ANTA_MIN_M, ANTA_MAX_M = 0.22, 1.3
 VARCO_MIN_M, VARCO_MAX_M = 0.45, 1.7
 MURO_MAX_M = 0.65             # spessore massimo della testa di un muro
 SPALLETTA_MIN_M = 0.13        # il muro accanto alla porta prosegue almeno di tanto
@@ -22,6 +22,7 @@ STORTO_MAX = 12               # gradi fra la chiusura e i muri dell'edificio
 MURO_MIN_M = 0.8              # il muro ai lati della porta, tutto intero, è lungo almeno così
 TRATTO_M = 0.6                # vicino alla testata il muro è davvero tratteggiato
 TESTATA_STACCATA_M = 0.25     # vuoto fra un muro tratteggiato e la sua testata
+MURO_ACCANTO_M = 0.25         # una porta non corre accanto a un muro parallelo
 TESTA_MAX = 0.75              # l'anta sporge dal muro: la testa è più stretta della lineetta
 
 
@@ -150,6 +151,31 @@ def _testa(M, hx, hy, dx, dy, ppm, lun):
     return float(lungo), 1.0 - giu, su - 1.0
 
 
+def _facce(p, q):
+    """Facce del muro che manca: quelle della testa più stretta (un muro di traverso non ne ha)."""
+    return min([f for ok, f in ((p[0], (p[1], p[2])), (q[0], (-q[2], -q[1]))) if ok], key=lambda f: f[1] - f[0])
+
+
+def _accanto_a_un_muro(M, punti, dx, dy, p, q, ppm, anta, spe):
+    """Vero se la chiusura correrebbe di fianco a un muro che c'è già: lì non manca niente."""
+    (ax, ay), (bx, by) = punti
+    f0, f1 = _facce(p, q)
+    k = np.linspace(0.2, 0.8, 13)
+    largo = np.hypot(bx - ax, by - ay)
+    k = k[np.abs(k * largo - anta) > spe / 2 + 1.5]        # l'anta non conta
+    if not len(k):
+        return False
+    x, y = ax + (bx - ax) * k, ay + (by - ay) * k
+    s = np.arange(f0, f1 + 0.1, 1.0)[None]
+    if M.valori(M.ink, x[:, None] - dy * s, y[:, None] + dx * s).mean() > 0.2:
+        return True
+    for da, v in ((max(f1, 0) + 1.5, 1), (max(-f0, 0) + 1.5, -1)):
+        s = np.arange(da, da + MURO_ACCANTO_M * ppm, 1.0)[None]
+        if M.valori(M.ink, x[:, None] - v * dy * s, y[:, None] + v * dx * s).any(1).mean() > 0.6:
+            return True
+    return False
+
+
 def _varco(M, px, py, t, lun, spe, ppm, direzioni=()):
     """Il varco attraversato dall'anta: i quattro angoli del pezzo di muro che manca, o None."""
     # l'anta può essere disegnata di sbieco: conta la direzione dei muri dell'edificio
@@ -183,6 +209,8 @@ def _varco(M, px, py, t, lun, spe, ppm, direzioni=()):
             continue
         if obliquo[j] and not (p[0] and q[0]):
             continue
+        if _accanto_a_un_muro(M, punti, dx[j], dy[j], p, q, ppm, dist[0][j], spe):
+            continue
         # il muro vero prosegue da tutte e due le parti, in linea; a parità, il varco di squadra
         tetto = 0.25 * ppm
         voto = ((min(p[0], q[0]) > 0) * 0.5 * ppm + min(p[0], tetto) + min(q[0], tetto) - 0.5 * largo[j]
@@ -192,8 +220,7 @@ def _varco(M, px, py, t, lun, spe, ppm, direzioni=()):
     if migliore is None:
         return None
     _, (a, b), (ux, uy), p, q = migliore
-    # facce del muro: quelle della testa più stretta (un muro di traverso non ne ha)
-    f0, f1 = min([f for ok, f in ((p[0], (p[1], p[2])), (q[0], (-q[2], -q[1]))) if ok], key=lambda f: f[1] - f[0])
+    f0, f1 = _facce(p, q)
     return [(x - uy * f + v * ux, y + ux * f + v * uy) for (x, y), f, v in
             ((a, f0, 0.5), (a, f1, 0.5), (b, f1, -0.5), (b, f0, -0.5))]
 
