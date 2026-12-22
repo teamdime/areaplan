@@ -143,7 +143,7 @@ def unisci_tratteggi(ink, ppm, dpi=200):
     return out & (1 - ink)
 
 
-RIGA_DRITTA_MM = 15            # nessuna scritta forma un tratto dritto continuo così lungo
+RIGA_DRITTA_MM = 30            # nessuna scritta forma un tratto dritto continuo così lungo
 
 
 def su_riga_dritta(ink, dpi=200):
@@ -228,10 +228,10 @@ def muri_e_confini(img, ppm, limiti=(), porte=True, scritte=()):
 SCRITTA_MAX_ALTEZZA_MM = 7     # una parola più alta di così non è una scritta di stanza
 
 
-def _tratti_lunghi(m, lunghezza, angoli=24):
+def _tratti_lunghi(m, lunghezza, angoli=24, tollerante=True):
     """Pixel di m che stanno su un tratto dritto lungo almeno `lunghezza` pixel: i muri, non
     le lettere."""
-    if lunghezza >= 40:
+    if tollerante and lunghezza >= 40:
         # a metà risoluzione: una linea obliqua della scansione è seghettata, non perfetta al pixel
         h, w = m.shape
         q = np.pad(m, ((0, h % 2), (0, w % 2)))
@@ -285,7 +285,8 @@ def _sembra_testo(m, dpi=200):
     alta, lunga = min(p, q) + 1, max(p, q) + 1
     if not 6 <= alta <= BLOCCO_TESTO_MAX_MM * dpi / 25.4 or not 1.2 * alta <= lunga <= 12 * alta or m.sum() > 0.85 * alta * lunga:
         return False
-    return _tratti_lunghi(m, min(2.0, 0.9 * lunga / alta) * alta if lunga < 2.2 * alta else 2 * alta).sum() < 0.55 * m.sum()
+    return _tratti_lunghi(m, min(2.0, 0.9 * lunga / alta) * alta if lunga < 2.2 * alta else 2 * alta,
+                          tollerante=False).sum() < 0.55 * m.sum()
 
 
 def togli_blocchi_di_testo(muri, dpi=200, dritti=None):
