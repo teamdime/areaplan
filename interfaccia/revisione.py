@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QWidget, QHBoxLayout, QVBoxLayout, QPushButton, Q
                                QGraphicsView, QApplication, QLineEdit)
 
 from motore import geometria as G, pdf as P, elabora as E, ocr as O
-from motore.progetto import Zona, nuovo_id, PRONTA, CONFERMATA, ERRORE
+from motore.progetto import Zona, nuovo_id, PRONTA, DA_CONTROLLARE, CONFERMATA, ERRORE
 from .canvas import Vista
 from . import stile as S
 from .stile import COLORI_STATO
@@ -623,6 +623,10 @@ class PaginaRevisione(QWidget):
         else:
             self.vista.imposta_immagine(pm, pl.larghezza or pm.width() * 72 / P.DPI,
                                         pl.altezza or pm.height() * 72 / P.DPI)
+            if pl.motore != E.VERSIONE_MOTORE and pl.stato in (PRONTA, DA_CONTROLLARE):
+                # elaborata con una versione precedente: stanze tratteggiate con i contorni nuovi.
+                # Le zone già fatte e le planimetrie confermate restano come sono.
+                self._ricalcola_proposte()
         self.ridisegna(tutto=True)
         QTimer.singleShot(0, self.inquadra)
         QTimer.singleShot(0, self._posiziona_galleggianti)
@@ -1110,13 +1114,13 @@ class PaginaRevisione(QWidget):
         return pl.pt_per_m * P.K if pl.pt_per_m else E.PPM_PROVVISORIO
 
     def _muri(self, pl):
-        chiave = (pl.chiave, round(self._ppm_analisi(pl), 3), repr(pl.limiti))
+        chiave = (pl.chiave, round(self._ppm_analisi(pl), 3), repr(pl.limiti), len(pl.scritte))
         if self._cache_muri.get('chiave') != chiave:
             QApplication.setOverrideCursor(Qt.WaitCursor)
             try:
                 img = self._immagine_analisi(pl)
                 self._cache_muri = {'chiave': chiave,
-                                    'muri': E.muri_pagina(img, self._ppm_analisi(pl), pl.limiti)}
+                                    'muri': E.muri_pagina(img, self._ppm_analisi(pl), pl.limiti, pl.scritte)}
             finally:
                 QApplication.restoreOverrideCursor()
         return self._cache_muri['muri']
@@ -1134,10 +1138,10 @@ class PaginaRevisione(QWidget):
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             img = self._immagine_analisi(pl)
-            proposte, _ = E.proposte_da_scansione(img, self._ppm_analisi(pl), pl.limiti)
+            proposte, _ = E.proposte_da_scansione(img, self._ppm_analisi(pl), pl.limiti, pl.scritte)
             for p in proposte:
                 p.nome = O.nome_per_anelli(p.punti, pl.etichette)
-            pl.proposte = proposte
+            pl.proposte, pl.motore = proposte, E.VERSIONE_MOTORE
         except Exception:
             pass        # il disegno non si legge: restano le proposte di prima
         finally:

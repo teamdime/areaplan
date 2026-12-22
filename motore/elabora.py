@@ -20,6 +20,7 @@ CONFERMATA = 'Confermata'
 ERRORE = 'Errore'
 STATI = (PRONTA, DA_CONTROLLARE, CONFERMATA, ERRORE)
 
+VERSIONE_MOTORE = 3        # cambia quando cambiano i contorni: le proposte salvate si rifanno
 PPM_PROVVISORIO = 15.748  # 1:500, usato solo per trovare i vani se manca la scala
 
 
@@ -51,6 +52,7 @@ class Risultato:
     impronta: str = ''     # del file al momento dell'analisi (vedi pdf.impronta_file)
     hash: str = ''         # del contenuto (vedi pdf.hash_file)
     etichette: list = field(default_factory=list)   # destinazioni scritte (ocr.Etichetta)
+    scritte: list = field(default_factory=list)     # riquadri delle parole, in pixel (senza il testo)
 
 
 def limiti_in_pixel(limiti):
@@ -149,4 +151,5 @@ def analizza_pagina(path, i, scala_nota=None, limiti=(), leggi_scritte=True):
     if not stanze:
         motivi.append('Nessun vano trovato: traccia le zone a mano')
     stato = DA_CONTROLLARE if motivi else PRONTA
-    return Risultato(W, H, scala, proposte, stato, motivi, impronta, contenuto, etichette)
+    return Risultato(W, H, scala, proposte, stato, motivi, impronta, contenuto, etichette,
+                     [tuple(int(round(v)) for v in q) for q in scritte])

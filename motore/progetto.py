@@ -17,7 +17,7 @@ from pathlib import Path
 
 from .pdf import (Scala, scala_comune, impronta_file, hash_file, impronte_compatibili,  # noqa: F401
                   dimensione_da_impronta)
-from .elabora import Proposta, PRONTA, DA_CONTROLLARE, CONFERMATA, ERRORE  # noqa: F401
+from .elabora import Proposta, VERSIONE_MOTORE, PRONTA, DA_CONTROLLARE, CONFERMATA, ERRORE  # noqa: F401
 from . import geometria as G
 from . import ocr as O
 
@@ -173,6 +173,8 @@ class Planimetria:
     hash: str = ''              # impronta del contenuto del PDF
     etichette: list = field(default_factory=list)   # destinazioni scritte (ocr.Etichetta)
     limiti: list = field(default_factory=list)      # linee di confine tracciate a mano
+    scritte: list = field(default_factory=list)     # riquadri delle parole (coordinate, mai il testo)
+    motore: int = 0             # versione del motore che ha trovato le proposte
     storia: list = field(default_factory=list, repr=False)     # annulla
     futuro: list = field(default_factory=list, repr=False)     # ripeti
 
@@ -277,7 +279,8 @@ class Planimetria:
                 'zone': [z.to_dict() for z in self.zone],
                 'larghezza': self.larghezza, 'altezza': self.altezza, 'impronta': self.impronta,
                 'hash': self.hash, 'etichette': [e.to_dict() for e in self.etichette],
-                'limiti': [[[round(x, 3), round(y, 3)] for x, y in l] for l in self.limiti]}
+                'limiti': [[[round(x, 3), round(y, 3)] for x, y in l] for l in self.limiti],
+                'scritte': [list(q) for q in self.scritte], 'motore': self.motore}
 
     @classmethod
     def from_dict(cls, d):
@@ -287,7 +290,8 @@ class Planimetria:
                    [Zona.from_dict(z) for z in d.get('zone', [])],
                    d.get('larghezza', 0.0), d.get('altezza', 0.0), d.get('impronta', ''), d.get('hash', ''),
                    [O.Etichetta.from_dict(e) for e in d.get('etichette', [])],
-                   [[tuple(p) for p in l] for l in d.get('limiti', [])])
+                   [[tuple(p) for p in l] for l in d.get('limiti', [])],
+                   [tuple(q) for q in d.get('scritte', [])], int(d.get('motore', 0)))
 
 
 def _motivo_di_scala(m):
@@ -559,6 +563,8 @@ class Progetto:
         pl.stato, pl.motivi = r.stato, list(r.motivi)
         pl.scala, pl.proposte = r.scala, list(r.proposte)
         pl.etichette = list(getattr(r, 'etichette', []) or [])
+        pl.scritte = list(getattr(r, 'scritte', []) or [])
+        pl.motore = VERSIONE_MOTORE
         pl.larghezza, pl.altezza = r.larghezza, r.altezza
         pl.impronta = getattr(r, 'impronta', '') or pl.impronta
         pl.hash = getattr(r, 'hash', '') or pl.hash

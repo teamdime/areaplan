@@ -518,3 +518,27 @@ def test_istruzioni_e_versione(tmp_path, risposte):
     t = (RAD / 'versione.txt').read_text(encoding='utf-8')
     assert f"StringStruct('FileVersion', '{info.VERSIONE}')" in t
     assert f"filevers=({', '.join(info.VERSIONE.split('.'))}, 0)" in t
+
+
+def test_planimetria_elaborata_con_una_versione_vecchia_si_aggiorna_da_sola(tmp_path, risposte):
+    """I contorni salvati da una versione precedente si rifanno aprendo la planimetria; le zone
+    già fatte non cambiano, e una planimetria confermata resta com'è."""
+    from motore import elabora as E, progetto as M
+    c = cartella_pdf(tmp_path)
+    w = finestra(tmp_path, c)
+    w.elabora(w.scelta.selezionate(), automatico=True)
+    pl = w.progetto.planimetrie[0]
+    assert pl.motore == E.VERSIONE_MOTORE
+    buone = [p.to_dict() for p in pl.proposte]
+    pl.zone.append(M.Zona(w.revisione.colore, list(pl.proposte[0].punti)))
+    zone = [z.to_dict() for z in pl.zone]
+    pl.motore, pl.proposte = 0, pl.proposte[:1]
+    w.revisione.mostra(pl)
+    assert len(pl.proposte) == len(buone) and pl.motore == E.VERSIONE_MOTORE
+    assert [z.to_dict() for z in pl.zone] == zone
+    pl.stato, pl.motore, pl.proposte = M.CONFERMATA, 0, pl.proposte[:1]
+    w.revisione.mostra(pl)
+    assert len(pl.proposte) == 1
+    d = M.Planimetria.from_dict(pl.to_dict())
+    assert d.scritte == pl.scritte and d.motore == 0
+    w.close()
