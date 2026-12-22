@@ -256,6 +256,16 @@ def _tratti_lunghi(m, lunghezza, angoli=24, tollerante=True):
     return out[r + 1:-r - 1, r + 1:-r - 1]
 
 
+SCRITTA_MAX_ATTRAVERSAMENTI = 5   # linee che escono dal riquadro di una parola
+
+
+def _attraversamenti(muri, a, c, b, d):
+    """Quante linee attraversano il bordo del riquadro: una parola è isolata o tocca un muro,
+    i gradini di una scala continuano fuori tutti quanti."""
+    giro = np.concatenate([muri[c, a:b], muri[c:d, b - 1], muri[d - 1, a:b][::-1], muri[c:d, a][::-1]]) > 0
+    return int((giro & ~np.roll(giro, 1)).sum())
+
+
 def togli_scritte(muri, scritte, margine=2, dpi=200):
     """Toglie dai muri le parole lette con l'OCR (come il programma precedente), anche quando
     toccano un muro: dentro il riquadro della parola restano solo i tratti dritti più lunghi
@@ -271,6 +281,8 @@ def togli_scritte(muri, scritte, margine=2, dpi=200):
         c, d = max(0, int(y0) - margine), min(H, int(np.ceil(y1)) + margine)
         if a >= b or c >= d or not out[c:d, a:b].any():
             continue
+        if _attraversamenti(muri, a, c, b, d) >= SCRITTA_MAX_ATTRAVERSAMENTI:
+            continue            # gradini o righe che l'OCR ha preso per lettere («IIII»)
         # si guarda anche attorno: un muro che attraversa il riquadro continua fuori
         l = 1.6 * alta + 2 * margine
         g = int(np.ceil(l))
@@ -639,6 +651,7 @@ def _angolo(a, b):
 
 RETINO_PASSO_MM = 3.5         # distanza massima, sulla carta, fra le righe di un tratteggio
 RETINO_MIN_STRISCE = 5
+PEDATA_MIN_M = 0.15
 PEDATA_MAX_M = 0.5            # un gradino non è più profondo: righe più distanti sono un tratteggio
 
 
@@ -849,12 +862,16 @@ def trova_vani(img, ppm, limiti=(), porte=True, scritte=(), dpi=200):
                 continue
             m = _riempi_buchi_piccoli(sotto.astype(np.uint8), 0.5 * w * h)
             area = m.sum() / ppm ** 2
-            if area < SCALA_MIN_M2 or m.sum() < 0.45 * w * h or min(w, h) / ppm < 0.8:
+            # una rampa può essere obliqua: si misura sul rettangolo girato come lei
+            lati = cv2.minAreaRect(np.argwhere(m)[:, ::-1].astype(np.float32))[1]
+            corto, lungo = min(lati) + 1, max(lati) + 1
+            if area < SCALA_MIN_M2 or m.sum() < 0.45 * corto * lungo or corto / ppm < 0.7:
                 continue
             if _dentro_simbolo(x, y, w, h, simboli):
                 continue
-            if esterno >= 0 and _frazione_attorno(m, x, y, lab, esterno) > 0.4:
-                continue        # rosa dei venti, scale esterne, retini fuori dall'edificio
+            if (esterno >= 0 and _frazione_attorno(m, x, y, lab, esterno) > 0.4
+                    and not _sono_gradini(lab, st, ids, ppm)):
+                continue        # rosa dei venti, disegnini fuori dall'edificio
             # i gradini coprono il vano: le linee interne sono ormai dentro la maschera
             vani.append(VanoPixel(m, int(x), int(y), 'scala'))
             usati[ids] = True
@@ -927,6 +944,7 @@ def trova_vani(img, ppm, limiti=(), porte=True, scritte=(), dpi=200):
             bordo_v = m & (1 - cv2.erode(m, np.ones((3, 3), np.uint8)))
             if bordo_v.sum() and (cont & bordo_v).sum() / bordo_v.sum() > SOGLIA_CORTILE:
                 v.tipo = 'cortile'
+        _locali_in_fila(vani, ppm, (H, W), sottile)
     elif cornice:
         for v in vani:
             if v.tipo == 'vano' and sulla_cornice(v):
@@ -934,6 +952,35 @@ def trova_vani(img, ppm, limiti=(), porte=True, scritte=(), dpi=200):
     info['ppm'] = ppm
     info['sottile'] = sottile
     return vani, info
+
+
+LOCALE_MAX_M2 = 10
+
+
+def _locali_in_fila(vani, ppm, forma, sottile):
+    """Un locale piccolo separato da un'altra stanza solo da un tramezzo (l'ultimo di una fila
+    di cabine) è una stanza, anche se il suo muro esterno è una linea sola. Un balcone invece
+    ha in mezzo il muro della casa."""
+    mappa = np.zeros(forma, np.uint8)
+    for v in vani:
+        if v.tipo in ('vano', 'piccolo'):
+            h, w = v.maschera.shape
+            mappa[v.y:v.y + h, v.x:v.x + w] |= v.maschera
+    ker = np.ones((2 * sottile + 1,) * 2, np.uint8)
+    da_vedere = [v for v in vani if v.tipo == 'cortile' and v.pixel <= LOCALE_MAX_M2 * ppm ** 2]
+    cambiato = True
+    while cambiato:
+        cambiato = False
+        for v in da_vedere:
+            if v.tipo != 'cortile':
+                continue
+            h, w = v.maschera.shape
+            x0, y0 = max(0, v.x - sottile), max(0, v.y - sottile)
+            z = cv2.dilate(mappa[y0:v.y + h + sottile, x0:v.x + w + sottile], ker)[v.y - y0:v.y - y0 + h, v.x - x0:v.x - x0 + w]
+            bordo = v.maschera & (1 - cv2.erode(np.pad(v.maschera, 1), np.ones((3, 3), np.uint8))[1:-1, 1:-1])
+            if (bordo & z).sum() >= 0.15 * bordo.sum():
+                v.tipo, cambiato = 'vano', True
+                mappa[v.y:v.y + h, v.x:v.x + w] |= v.maschera
 
 
 def _riquadri_scala(vani, scale, ppm, sottile):
@@ -967,6 +1014,19 @@ def _riquadri_scala(vani, scale, ppm, sottile):
                 tenuti.remove(v)
                 break
     return tenuti
+
+
+def _sono_gradini(lab, st, ids, ppm):
+    """Almeno cinque rettangoli paralleli profondi come una pedata: una scala, anche esterna.
+    Gli spicchi di una rosa dei venti hanno direzioni diverse."""
+    ang = []
+    for i in ids:
+        x, y, w, h, a = st[i]
+        (_, (p, q), t) = cv2.minAreaRect(np.argwhere(lab[y:y + h, x:x + w] == i)[:, ::-1].astype(np.float32))
+        corto, lungo = min(p, q) + 1, max(p, q) + 1
+        if PEDATA_MIN_M * ppm <= corto <= PEDATA_MAX_M * ppm and lungo >= 1.3 * corto and a >= 0.6 * corto * lungo:
+            ang.append(t if p >= q else t + 90)
+    return len(ang) >= 5 and max(sum(_angolo(t, u) <= 6 for u in ang) for t in ang) >= max(5, 0.6 * len(ids))
 
 
 def _frazione_attorno(m, x, y, lab, etichetta, r=ANELLO_CORTILE_PX + 2):

@@ -282,3 +282,68 @@ def test_rosa_dei_venti_piccola_e_attaccata_a_una_linea():
     vani = V.trova_vani(f.img, PPM, dpi=200 / 1.5)[0]
     assert not in_punto(vani, 30, 8)
     assert len(vani) == len(stanze)
+
+
+def _rampa(f, x, y, lungo, largo, gradini, gradi=0):
+    """Scala a una rampa, con l'angolo in alto a sinistra in (x, y), girata di «gradi»."""
+    c, s = np.cos(np.radians(gradi)), np.sin(np.radians(gradi))
+
+    def p(u, v):
+        return x + u * c - v * s, y + u * s + v * c
+
+    for a, b in (((0, 0), (lungo, 0)), ((0, largo), (lungo, largo))):
+        f.linea(*p(*a), *p(*b))
+    for k in range(gradini + 1):
+        u = lungo * k / gradini
+        f.linea(*p(u, 0), *p(u, largo))
+    return p(lungo / 2, largo / 2)
+
+
+@pytest.mark.parametrize('gradi', [0, 20, 45, 70])
+def test_scala_esterna_anche_obliqua(gradi):
+    f = Foglio()
+    casa(f)
+    x, y = _rampa(f, 27, 8, 3.6, 1.2, 12, gradi)
+    t = in_punto(f.vani(), x + 0.05, y + 0.05)
+    assert len(t) == 1 and t[0].tipo == 'scala'
+    assert m2(t[0]) == pytest.approx(3.6 * 1.2, rel=0.12)
+
+
+def test_gradini_letti_come_parola_non_vengono_cancellati():
+    """L'OCR legge i gradini come «IIII»: il riquadro della parola sta sopra le linee."""
+    f = Foglio()
+    casa(f)
+    x, y = _rampa(f, 27, 8, 3.6, 1.2, 12)
+    riquadro = tuple(v * PPM for v in (28, 7.9, 29.5, 8.6))
+    vani = V.trova_vani(f.img, PPM, scritte=[riquadro])[0]
+    t = in_punto(vani, x + 0.05, y + 0.05)
+    assert len(t) == 1 and t[0].tipo == 'scala'
+    assert m2(t[0]) == pytest.approx(3.6 * 1.2, rel=0.12)
+
+
+def test_parola_che_tocca_un_muro_viene_ancora_tolta():
+    m = np.zeros((200, 400), np.uint8)
+    cv2.line(m, (0, 100), (399, 100), 1, 2)
+    cv2.putText(m, 'WC', (150, 98), cv2.FONT_HERSHEY_SIMPLEX, 0.8, 1, 2)
+    (w, h), _ = cv2.getTextSize('WC', cv2.FONT_HERSHEY_SIMPLEX, 0.8, 2)
+    out = V.togli_scritte(m, [(150, 98 - h, 150 + w, 99)])
+    assert out[80:96, 150:150 + w].sum() == 0
+    assert out[100, :].all()
+
+
+def test_ultimo_locale_della_fila_con_muro_a_una_linea():
+    """Cabine a una linea in fila accanto alla casa: anche l'ultima è una stanza. Il balcone,
+    che ha in mezzo il muro della casa, resta un'area aperta."""
+    f = Foglio()
+    f.rett(1, 1, 39, 29)
+    f.rett(10, 8, 20.6, 16.6), f.rett(10.3, 8.3, 20.3, 16.3)
+    f.rett(10.3, 8.3, 12, 10), f.rett(12, 8.3, 13.7, 10)
+    f.rett(13, 16.6, 16, 17.8)                                  # balcone
+    for k in range(4):
+        f.rett(25 + 1.2 * k, 10, 26.2 + 1.2 * k, 11.2)
+    # muro esterno a due linee attorno alle prime tre soltanto
+    f.linea(24.94, 9.94, 28.6, 9.94), f.linea(24.94, 9.94, 24.94, 11.26), f.linea(24.94, 11.26, 28.6, 11.26)
+    vani = f.vani()
+    assert in_punto(vani, 25.6, 10.6)[0].tipo == 'vano'
+    assert in_punto(vani, 29.2, 10.6)[0].tipo == 'vano'
+    assert in_punto(vani, 14.5, 17.2)[0].tipo == 'cortile'

@@ -2,6 +2,7 @@
 import os
 import shutil
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -113,8 +114,17 @@ def totale(pl):
 
 
 # ---------------------------------------------------------------- elaborazione
-def test_esc_durante_l_elaborazione_interrompe_senza_chiudere(tmp_path, risposte):
-    from interfaccia import app as A
+def test_esc_durante_l_elaborazione_interrompe_senza_chiudere(tmp_path, risposte, monkeypatch):
+    from interfaccia import app as A, lavori
+    # Esc si preme quando la prima analisi è già cominciata, anche su un computer lento
+    cominciata = threading.Event()
+    vera = lavori.E.analizza_pagina
+
+    def analizza(*a, **k):
+        cominciata.set()
+        return vera(*a, **k)
+
+    monkeypatch.setattr(lavori.E, 'analizza_pagina', analizza)
     c = cartella_pdf(tmp_path)
     for i in range(5):
         S.scrivi_pdf(c / f'p{i}.pdf')
@@ -124,7 +134,7 @@ def test_esc_durante_l_elaborazione_interrompe_senza_chiudere(tmp_path, risposte
     def guarda():
         dlg = next((x for x in QApplication.topLevelWidgets()
                     if isinstance(x, A.FinestraElaborazione) and x.isVisible()), None)
-        if dlg is None:
+        if dlg is None or not cominciata.is_set():
             QTimer.singleShot(5, guarda)
             return
         if not visto:
